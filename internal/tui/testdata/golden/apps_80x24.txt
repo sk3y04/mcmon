@@ -1,7 +1,7 @@
- 1 Performance [1;7m 2 Apps [m 3 Processes  4 Services       testhost  up 3d 4h 5m  1s 
-[1mName                           PIDs   CPU %    Memory     Disk   GPU %   GPU Mem[m
-Foot                              1     0.5  80.0 MiB    0 B/s     0.0       0 B
-GNOME Shell                       2     5.0 350.0 MiB    0 B/s    22.0   2.0 GiB
+ 1 Performance  2 Apps  3 Processes  4 Services       testhost  up 3d 4h 5m  1s 
+  Name                           PIDs  CPU %    Memory     Disk  GPU %   GPU Mem
+  Foot                              1    0.5  80.0 MiB    0 B/s    0.0       0 B
+  GNOME Shell                       2    5.0 350.0 MiB    0 B/s   22.0   2.0 GiB
 
 
 

@@ -27,10 +27,12 @@ func newPalette() palette {
 	noColor := os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
 	base := lipgloss.NewStyle()
 	if noColor {
+		// No SGR at all: not even bold or reverse. Selection is shown by the
+		// "> " gutter, so the output stays byte-identical to plain text (and
+		// the golden files stay readable).
 		return palette{
-			enabled: false, title: base.Bold(true), tab: base, tabSel: base.Bold(true).Reverse(true),
-			sel: base.Reverse(true), dim: base.Faint(true), banner: base.Bold(true),
-			green: base, yellow: base, red: base, heading: base.Bold(true),
+			enabled: false, title: base, tab: base, tabSel: base, sel: base,
+			dim: base, banner: base, green: base, yellow: base, red: base, heading: base,
 		}
 	}
 	return palette{

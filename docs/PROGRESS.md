@@ -410,3 +410,26 @@ the tree glyph on every row, orphan processes invisible in the process list,
 `internal/models` tests, ANSI bytes baked into the golden files, and the
 `build.go` GPU-field ownership being a struct mutation rather than an explicit
 copy.
+
+## Review fixes, second pass (branch `review-fixes-2`)
+
+The cosmetic and structural items the first pass listed but did not touch.
+
+| Item | Change | Test |
+|---|---|---|
+| Tree glyphs | Every row carried a bare `└`; now proper `├─`/`└─` with continuation prefixes, built during the walk. | `tui.TestGoldenViews` (regenerated), `TestOrphanProcessIsListed` |
+| Hidden processes | The tree only showed descendants of the smallest PID, so a process whose parent exited between samples vanished. Tree rows now append every unvisited PID at depth 0; flat mode lists all PIDs, not just descendants. | `tui.TestOrphanProcessIsListed` |
+| Filter semantics | Apps filtered on the desktop id only, Services on name+description. Every tab now matches name (or id/description) **and PID**, per the Phase 6 key map. | `tui.TestAppFilterMatchesNameAndPID`, `TestServiceFilterMatchesPID` |
+| `NO_COLOR` | Disabled colour but still emitted bold/reverse/faint, so the goldens were full of `\x1b[…m`. All styles are plain now; selection is shown by a two-cell `> ` gutter in every table. | `tui.TestNoColourEmitsNoEscapes`, `TestSelectionMarkerVisibleWithoutColour`; goldens regenerated with 0 escape bytes |
+| `cpu.go` cleanups | Duplicate governor/driver/EPP assignment removed, `lines` shadow of `parseStat` renamed, `/proc/cpuinfo` parsed at most once per Collect, RAPL powercap probed once instead of every tick, malformed `cpuN` lines skipped instead of silently indexed as CPU 0. | `cpu` package tests |
+| Process census | A failed `/proc` listing used to report "0 processes"; the previous census is kept instead. | covered by the fixture tests (the error branch itself is untested) |
+| `internal/models` | Had no tests at all. Added `Opt` JSON round-trip, `Or`, `Merge`, dump-shape and state-string coverage. | `internal/models` now runs |
+| Performance pane | Device list now 2/3 of the width with an 11-cell value column: rates no longer truncate to `146.5 K…`, and GPU rows carry the spec's `GPU <n>  <name>  <driver>  <pci>` label. | `tui.TestGoldenViews` |
+
+Gate: `gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok`.
+Live: dump valid (VSCodium 5 pids), TUI tabs/filter/quit clean, 4.5 % of one core.
+
+Still open, deliberately: the duplicated `satSub`/`readUint`/`readString` helpers across
+six packages (a shared `fsutil` is the fix, but it is a pure refactor and touches
+every collector), and `Build` owning the GPU fields by mutation rather than a copy
+(documented in P7-4; a copy would add ~1000 struct writes per tick for no gain).

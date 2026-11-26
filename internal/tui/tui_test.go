@@ -535,3 +535,86 @@ func TestDetailGraphsPresent(t *testing.T) {
 		t.Fatalf("GPU detail has no VRAM graph:\n%s", strings.Join(gpu, "\n"))
 	}
 }
+
+// TestSelectionMarkerVisibleWithoutColour pins the plain-text selection
+// marker: with NO_COLOR the row must still be identifiable.
+func TestSelectionMarkerVisibleWithoutColour(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.tab = tabProcesses
+	m.procs.selKey = "10"
+	body := m.renderProcesses()
+	found := false
+	for _, line := range strings.Split(body, "\n") {
+		if strings.HasPrefix(line, "> ") {
+			found = true
+			if !strings.Contains(line, "gnome-shell") {
+				t.Fatalf("marker on the wrong row: %q", line)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("no '> ' selection marker in:\n%s", body)
+	}
+}
+
+// TestNoColourEmitsNoEscapes guards the NO_COLOR contract the goldens rely on.
+func TestNoColourEmitsNoEscapes(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	for _, tab := range []int{tabPerformance, tabApps, tabProcesses, tabServices} {
+		m.tab = tab
+		if out := m.render(); strings.ContainsRune(out, 0x1b) {
+			t.Fatalf("tab %d rendered an escape sequence under NO_COLOR", tab)
+		}
+	}
+}
+
+// TestOrphanProcessIsListed covers a process whose parent is not in the table
+// (it exited between samples): it must still appear, not vanish.
+func TestOrphanProcessIsListed(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.tab = tabProcesses
+	m.table.Procs[99] = &models.Process{PID: 99, Parent: 4242, Name: "orphan",
+		State: models.StateSleeping}
+	body := m.renderProcesses()
+	if !strings.Contains(body, "orphan") {
+		t.Fatalf("orphan process missing from the tree:\n%s", body)
+	}
+	m.procs.flat = true
+	if flat := m.renderProcesses(); !strings.Contains(flat, "orphan") {
+		t.Fatalf("orphan process missing from the flat list:\n%s", flat)
+	}
+}
+
+// TestAppFilterMatchesNameAndPID pins the filter rule for the Apps tab: the
+// display name (not only the desktop id) and the PIDs both match.
+func TestAppFilterMatchesNameAndPID(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.tab = tabApps
+	rowsFor := func(filter string) int {
+		m.filter = filter
+		return len(m.appRows())
+	}
+	if got := rowsFor("GNOME"); got != 1 {
+		t.Fatalf("filter by name matched %d rows, want 1", got)
+	}
+	if got := rowsFor("foot"); got != 1 {
+		t.Fatalf("filter by name (lower case) matched %d rows, want 1", got)
+	}
+	if got := rowsFor("12"); got != 1 {
+		t.Fatalf("filter by PID matched %d rows, want 1", got)
+	}
+	if got := rowsFor("no-such-app"); got != 0 {
+		t.Fatalf("filter that matches nothing returned %d rows", got)
+	}
+}
+
+// TestServiceFilterMatchesPID covers the Services filter rule.
+func TestServiceFilterMatchesPID(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.tab = tabServices
+	m.filter = "812"
+	rows := m.serviceRows()
+	if len(rows) != 1 || !strings.Contains(rows[0].cells[0], "sshd.service") {
+		t.Fatalf("PID filter returned %d rows: %+v", len(rows), rows)
+	}
+}

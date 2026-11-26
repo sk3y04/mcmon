@@ -31,7 +31,7 @@ func (m *Model) appRows() []row {
 	})
 	var rows []row
 	for _, a := range apps {
-		if !m.filtered(a.ID) {
+		if !m.appMatches(a) {
 			continue
 		}
 		rows = append(rows, row{key: a.ID, cells: []string{
@@ -53,7 +53,7 @@ func (m *Model) appRows() []row {
 			}
 			u := p.Usage
 			rows = append(rows, row{key: fmt.Sprintf("app:%s:%d", a.ID, pid), cells: []string{
-				"  └ " + Truncate(DisplayName(p), 36),
+				"  └─ " + Truncate(DisplayName(p), 36),
 				fmt.Sprintf("%d", pid),
 				FormatPct(u.CPUPct),
 				FormatBytes(u.MemoryBytes),
@@ -64,6 +64,20 @@ func (m *Model) appRows() []row {
 		}
 	}
 	return rows
+}
+
+// appMatches applies the filter to the app name and to each of its PIDs, the
+// same rule the Processes tab uses.
+func (m Model) appMatches(a models.App) bool {
+	if m.filter == "" || m.filtered(a.Name) || m.filtered(a.ID) {
+		return true
+	}
+	for _, pid := range a.PIDs {
+		if m.filtered(fmt.Sprintf("%d", pid)) {
+			return true
+		}
+	}
+	return false
 }
 
 func numLess(a, b float64, reverse bool) bool {
