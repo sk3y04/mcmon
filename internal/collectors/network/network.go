@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/example/mcmon/internal/models"
+
+	"github.com/example/mcmon/internal/fsutil"
 )
 
 // Options configures the collector.
@@ -121,7 +123,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 		next[name] = cur
 		if refreshStatic {
 			c.kinds[name] = kindOf(c.sysRoot, name)
-			if mbps, ok := readInt(filepath.Join(dir, name, "speed")); ok && mbps > 0 {
+			if mbps, ok := fsutil.ReadInt(filepath.Join(dir, name, "speed")); ok && mbps > 0 {
 				c.speeds[name] = models.Some(uint64(mbps) * 1_000_000 / 8)
 			} else {
 				c.speeds[name] = models.None[uint64]()
@@ -136,8 +138,8 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 		n.LinkSpeedBps = c.speeds[name]
 		if prev, seen := c.prev[name]; seen && elapsed > 0 {
 			// A counter that went backwards was reset: report 0, re-base.
-			n.RxBps = float64(satSub(cur.rx, prev.rx)) / elapsed
-			n.TxBps = float64(satSub(cur.tx, prev.tx)) / elapsed
+			n.RxBps = float64(fsutil.SatSub(cur.rx, prev.rx)) / elapsed
+			n.TxBps = float64(fsutil.SatSub(cur.tx, prev.tx)) / elapsed
 		}
 		if live && refreshAddrs {
 			// Replace, never append: the cache is rebuilt from scratch on every

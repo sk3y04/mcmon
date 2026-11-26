@@ -101,3 +101,10 @@ Spec references are to `docs/SPEC.md`.
 | P8-2 | Filtering matches the display name, the id/description where one exists, and the PID on every tab. | The Phase 6 key map says "name and PID"; matching only the desktop id meant typing "Files" found nothing. |
 | P8-3 | The process tree is rooted at the smallest PID but also lists every unparented process at depth 0. | `attachChildren` cannot link a process whose parent is missing from the same sample; hiding it would make the monitor lie about what is running. |
 | P8-4 | The Performance pane splits 2/3 : 1/3 with an 11-cell value column. | 30-cell sparklines (spec) plus a full `GPU <n> name driver pci` label need the room; the old fixed value column truncated rates to `146.5 K…`. |
+
+## Review fixes, third pass
+
+| # | Decision | Reason |
+|---|---|---|
+| P9-1 | One `internal/fsutil` for the file/arithmetic helpers instead of per-package copies. | Six copies of `ReadUint` had already drifted (one lacked an overflow check, another accepted a sign). A single implementation with its own tests is cheaper than remembering six semantics. |
+| P9-2 | `cpu.Collector` takes a `readDir` field defaulting to `os.ReadDir`. | The "keep the previous census on a read error" branch was unreachable from a fixture root (the same failure breaks the earlier `/proc/stat` read); a one-field seam is cheaper than a package-level variable and lets the test prove the degradation. |

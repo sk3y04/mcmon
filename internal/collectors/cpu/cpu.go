@@ -33,6 +33,8 @@ type Collector struct {
 	staticAt          time.Time
 	stat              cpuStatic
 	powercapOK        *bool
+	// readDir is os.ReadDir; tests swap it to exercise the error paths.
+	readDir func(string) ([]os.DirEntry, error)
 }
 
 // cpuStatic groups the fields that only change on hot-plug/reconfiguration.
@@ -62,7 +64,7 @@ func New(o Options) *Collector {
 	if sys == "" {
 		sys = "/sys"
 	}
-	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]times{}}
+	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]times{}, readDir: os.ReadDir}
 }
 
 // Name implements collectors.Collector.
@@ -241,7 +243,7 @@ func (c *Collector) hasPowercap() bool {
 // /proc itself could not be read, so the caller keeps the previous census
 // instead of reporting zero processes.
 func (c *Collector) countProcs(ctx context.Context) (procs, threads int, ok bool) {
-	ents, err := os.ReadDir(c.procRoot)
+	ents, err := c.readDir(c.procRoot)
 	if err != nil {
 		c.warn("cpu: proc: %v", err)
 		return 0, 0, false

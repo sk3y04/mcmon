@@ -1,10 +1,8 @@
 package cpu
 
 import (
-	"os"
+	"github.com/example/mcmon/internal/fsutil"
 	"path/filepath"
-	"strconv"
-	"strings"
 
 	"github.com/example/mcmon/internal/models"
 )
@@ -26,7 +24,7 @@ func maxScalingCurFreq(sysRoot string) (uint64, bool) {
 	policies, _ := filepath.Glob(filepath.Join(sysRoot, "devices/system/cpu/cpufreq", "policy*"))
 	var max uint64
 	for _, p := range policies {
-		if v, ok := readUint(filepath.Join(p, "scaling_cur_freq")); ok && v > max {
+		if v, ok := fsutil.ReadUint(filepath.Join(p, "scaling_cur_freq")); ok && v > max {
 			max = v
 		}
 	}
@@ -42,7 +40,7 @@ func readFreq(sysRoot string, ci cpuInfo) freqInfo {
 	policies, _ := filepath.Glob(filepath.Join(base, "cpufreq", "policy*"))
 	var maxKHz uint64
 	for _, p := range policies {
-		if v, ok := readUint(filepath.Join(p, "scaling_cur_freq")); ok && v > maxKHz {
+		if v, ok := fsutil.ReadUint(filepath.Join(p, "scaling_cur_freq")); ok && v > maxKHz {
 			maxKHz = v
 		}
 	}
@@ -62,53 +60,24 @@ func readFreq(sysRoot string, ci cpuInfo) freqInfo {
 
 	// Base frequency: base_frequency (kHz), else bios_limit (kHz), else
 	// acpi_cppc/nominal_freq (MHz).
-	if v, ok := readUint(filepath.Join(cpu0, "base_frequency")); ok && v > 0 {
+	if v, ok := fsutil.ReadUint(filepath.Join(cpu0, "base_frequency")); ok && v > 0 {
 		f.base = models.Some(float64(v) / 1000)
-	} else if v, ok := readUint(filepath.Join(cpu0, "bios_limit")); ok && v > 0 {
+	} else if v, ok := fsutil.ReadUint(filepath.Join(cpu0, "bios_limit")); ok && v > 0 {
 		f.base = models.Some(float64(v) / 1000)
-	} else if v, ok := readUint(filepath.Join(base, "cpu0/acpi_cppc/nominal_freq")); ok && v > 0 {
+	} else if v, ok := fsutil.ReadUint(filepath.Join(base, "cpu0/acpi_cppc/nominal_freq")); ok && v > 0 {
 		f.base = models.Some(float64(v))
 	}
 	return f
 }
 
+// readString reads an optional sysfs string (governor, driver, EPP).
 func readString(path string) models.Opt[string] {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return models.None[string]()
+	if s, ok := fsutil.ReadTrimmed(path); ok {
+		return models.Some(s)
 	}
-	s := strings.TrimSpace(string(b))
-	if s == "" {
-		return models.None[string]()
-	}
-	return models.Some(s)
-}
-
-func readUint(path string) (uint64, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
+	return models.None[string]()
 }
 
 // readFirstUint parses the first whitespace-separated field of a file.
-func readFirstUint(path string) (uint64, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	f := strings.Fields(string(b))
-	if len(f) == 0 {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(f[0], 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
-}
+// readFirstUint parses the first field of a multi-value file.
+func readFirstUint(path string) (uint64, bool) { return fsutil.ReadFirstUint(path) }

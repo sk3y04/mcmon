@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/example/mcmon/internal/fsutil"
 	"github.com/example/mcmon/internal/models"
 )
 
@@ -90,16 +91,16 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 
 		dev := filepath.Join(root, id)
 		d := models.DiskSnapshot{ID: id}
-		if v := readString(filepath.Join(dev, "device/vendor")); v != "" {
-			d.Model = models.Some(strings.TrimSpace(v + " " + readString(filepath.Join(dev, "device/model"))))
-		} else if m := readString(filepath.Join(dev, "device/model")); m != "" {
+		if v := fsutil.ReadString(filepath.Join(dev, "device/vendor")); v != "" {
+			d.Model = models.Some(strings.TrimSpace(v + " " + fsutil.ReadString(filepath.Join(dev, "device/model"))))
+		} else if m := fsutil.ReadString(filepath.Join(dev, "device/model")); m != "" {
 			d.Model = models.Some(strings.TrimSpace(m))
 		}
 		if d.Model.OK && d.Model.V == "" {
 			d.Model = models.None[string]()
 		}
 		d.Kind = kindOf(dev, id)
-		if v, ok := readUint(filepath.Join(dev, "size")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(dev, "size")); ok {
 			d.CapacityBytes = models.Some(v * 512)
 		}
 		if ms := mountsFor(id, mounts); len(ms) > 0 {
@@ -108,14 +109,14 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 		}
 
 		if prev, seen := c.prev[id]; seen && elapsed > 0 {
-			d.ReadBps = float64(satSub(bs.readSectors, prev.readSectors)) * 512 / elapsed
-			d.WriteBps = float64(satSub(bs.writeSectors, prev.writeSectors)) * 512 / elapsed
-			d.BusyPct = busyPct(satSub(bs.ioTicks, prev.ioTicks), elapsed)
+			d.ReadBps = float64(fsutil.SatSub(bs.readSectors, prev.readSectors)) * 512 / elapsed
+			d.WriteBps = float64(fsutil.SatSub(bs.writeSectors, prev.writeSectors)) * 512 / elapsed
+			d.BusyPct = busyPct(fsutil.SatSub(bs.ioTicks, prev.ioTicks), elapsed)
 
-			ticks := satSub(bs.readTicks, prev.readTicks) + satSub(bs.writeTicks, prev.writeTicks) +
-				satSub(bs.discardTicks, prev.discardTicks) + satSub(bs.flushTicks, prev.flushTicks)
-			ios := satSub(bs.readIOS, prev.readIOS) + satSub(bs.writeIOS, prev.writeIOS) +
-				satSub(bs.discardIOS, prev.discardIOS) + satSub(bs.flushIOS, prev.flushIOS)
+			ticks := fsutil.SatSub(bs.readTicks, prev.readTicks) + fsutil.SatSub(bs.writeTicks, prev.writeTicks) +
+				fsutil.SatSub(bs.discardTicks, prev.discardTicks) + fsutil.SatSub(bs.flushTicks, prev.flushTicks)
+			ios := fsutil.SatSub(bs.readIOS, prev.readIOS) + fsutil.SatSub(bs.writeIOS, prev.writeIOS) +
+				fsutil.SatSub(bs.discardIOS, prev.discardIOS) + fsutil.SatSub(bs.flushIOS, prev.flushIOS)
 			if ios > 0 {
 				d.ResponseMs = float64(ticks) / float64(ios)
 			}
@@ -154,7 +155,7 @@ func kindOf(devDir, id string) string {
 	case strings.HasPrefix(id, "sr"):
 		return "optical"
 	}
-	if v, ok := readUint(filepath.Join(devDir, "queue/rotational")); ok {
+	if v, ok := fsutil.ReadUint(filepath.Join(devDir, "queue/rotational")); ok {
 		if v == 0 {
 			return "ssd"
 		}
@@ -169,27 +170,4 @@ func readBlockStat(path string) (blockStat, bool) {
 		return blockStat{}, false
 	}
 	return parseBlockStat(b)
-}
-
-func readString(path string) string {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSpace(string(b))
-}
-
-func readUint(path string) (uint64, bool) {
-	s := readString(path)
-	if s == "" {
-		return 0, false
-	}
-	var v uint64
-	for i := 0; i < len(s); i++ {
-		if s[i] < '0' || s[i] > '9' {
-			return 0, false
-		}
-		v = v*10 + uint64(s[i]-'0')
-	}
-	return v, true
 }

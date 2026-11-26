@@ -1,10 +1,9 @@
 package intel
 
 import (
+	"github.com/example/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/example/mcmon/internal/collectors/gpu/sysfsutil"
@@ -30,7 +29,7 @@ func (e *energyState) watts(hwmon, driver string, now time.Time) models.Opt[floa
 		}
 		path = filepath.Join(hwmon, "energy2_input")
 	}
-	cur, ok := readUint(path)
+	cur, ok := fsutil.ReadUint(path)
 	if !ok {
 		return models.None[float64]()
 	}
@@ -52,7 +51,7 @@ func (e *energyState) watts(hwmon, driver string, now time.Time) models.Opt[floa
 func powerLimit(hwmon string) models.Opt[float64] {
 	for _, name := range []string{"power1_max", "power2_max", "power1_cap", "power2_cap",
 		"power1_crit", "power1_rated_max"} {
-		if v, ok := readUint(filepath.Join(hwmon, name)); ok && v > 0 {
+		if v, ok := fsutil.ReadUint(filepath.Join(hwmon, name)); ok && v > 0 {
 			return models.Some(float64(v) / 1e6)
 		}
 	}
@@ -74,22 +73,10 @@ func hwmonTemp(hwmon, driver string) models.Opt[float64] {
 
 // fanRPM returns the fan speed in RPM; Intel hwmon exposes no fan percentage.
 func fanRPM(hwmon string) models.Opt[float64] {
-	if v, ok := readUint(filepath.Join(hwmon, "fan1_input")); ok {
+	if v, ok := fsutil.ReadUint(filepath.Join(hwmon, "fan1_input")); ok {
 		return models.Some(float64(v))
 	}
 	return models.None[float64]()
-}
-
-func readUint(path string) (uint64, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
 }
 
 func fileExists(p string) bool {

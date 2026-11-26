@@ -6,6 +6,7 @@ package intel
 import (
 	"context"
 	"fmt"
+	"github.com/example/mcmon/internal/fsutil"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -208,10 +209,10 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 			}
 		}
 		if d.driver == "xe" {
-			if v, ok := readUint(filepath.Join(d.devDir, "mem_info_gtt_total")); ok {
+			if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_total")); ok {
 				dyn.GTTTotal = models.Some(v)
 			}
-			if v, ok := readUint(filepath.Join(d.devDir, "mem_info_gtt_used")); ok {
+			if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_used")); ok {
 				dyn.GTTUsed = models.Some(v)
 			}
 		}

@@ -484,7 +484,7 @@ func parseUint32(s string) (uint32, error) {
 			return 0, fmt.Errorf("not a number: %q", s)
 		}
 		v = v*10 + uint64(s[i]-'0')
-		if v > 1<<32 {
+		if v >= 1<<32 {
 			return 0, fmt.Errorf("out of range: %q", s)
 		}
 	}

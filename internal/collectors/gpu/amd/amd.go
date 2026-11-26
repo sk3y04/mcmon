@@ -5,6 +5,7 @@ package amd
 import (
 	"context"
 	"fmt"
+	"github.com/example/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sort"
@@ -131,13 +132,13 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 // isIntegrated applies the spec heuristic: less than 2 GiB of VRAM while GTT is
 // at least 2 GiB, or boot_vga with no memory DPM table.
 func isIntegrated(devDir string) bool {
-	vram, okV := readUint(filepath.Join(devDir, "mem_info_vram_total"))
-	gtt, okG := readUint(filepath.Join(devDir, "mem_info_gtt_total"))
+	vram, okV := fsutil.ReadUint(filepath.Join(devDir, "mem_info_vram_total"))
+	gtt, okG := fsutil.ReadUint(filepath.Join(devDir, "mem_info_gtt_total"))
 	const twoGiB = 2 << 30
 	if okV && okG && vram < twoGiB && gtt >= twoGiB {
 		return true
 	}
-	if v, ok := readUint(filepath.Join(devDir, "boot_vga")); ok && v == 1 {
+	if v, ok := fsutil.ReadUint(filepath.Join(devDir, "boot_vga")); ok && v == 1 {
 		if b, err := os.ReadFile(filepath.Join(devDir, "pp_dpm_mclk")); err != nil || len(strings.TrimSpace(string(b))) == 0 {
 			return true
 		}
@@ -171,20 +172,20 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 			break
 		}
 		dyn := models.GPUDynamic{ID: d.st.ID, At: now}
-		if v, ok := readUint(filepath.Join(d.devDir, "gpu_busy_percent")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "gpu_busy_percent")); ok {
 			dyn.UtilizationPct = models.Some(float64(v))
 			dyn.UtilizationSrc = "device"
 		}
-		if v, ok := readUint(filepath.Join(d.devDir, "mem_info_vram_total")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_vram_total")); ok {
 			dyn.VRAMTotal = models.Some(v)
 		}
-		if v, ok := readUint(filepath.Join(d.devDir, "mem_info_vram_used")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_vram_used")); ok {
 			dyn.VRAMUsed = models.Some(v)
 		}
-		if v, ok := readUint(filepath.Join(d.devDir, "mem_info_gtt_total")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_total")); ok {
 			dyn.GTTTotal = models.Some(v)
 		}
-		if v, ok := readUint(filepath.Join(d.devDir, "mem_info_gtt_used")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_used")); ok {
 			dyn.GTTUsed = models.Some(v)
 		}
 		if b, ok := readPCIeBW(filepath.Join(d.devDir, "pcie_bw")); ok {
@@ -201,16 +202,16 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 			if !dyn.PowerW.OK {
 				dyn.PowerW = readPower(d.hwmon, "power1_input")
 			}
-			if v, ok := readUint(filepath.Join(d.hwmon, "power1_cap")); ok && v > 0 {
+			if v, ok := fsutil.ReadUint(filepath.Join(d.hwmon, "power1_cap")); ok && v > 0 {
 				dyn.MaxPowerW = models.Some(float64(v) / 1e6)
-			} else if v, ok := readUint(filepath.Join(d.hwmon, "power1_cap_default")); ok && v > 0 {
+			} else if v, ok := fsutil.ReadUint(filepath.Join(d.hwmon, "power1_cap_default")); ok && v > 0 {
 				dyn.MaxPowerW = models.Some(float64(v) / 1e6)
 			}
 			dyn.FanPct, dyn.FanRPM = readFan(d.hwmon)
-			if v, ok := readUint(filepath.Join(d.hwmon, "freq1_input")); ok && v > 0 {
+			if v, ok := fsutil.ReadUint(filepath.Join(d.hwmon, "freq1_input")); ok && v > 0 {
 				dyn.ClockMHz = models.Some(float64(v) / 1e6)
 			}
-			if v, ok := readUint(filepath.Join(d.hwmon, "freq2_input")); ok && v > 0 {
+			if v, ok := fsutil.ReadUint(filepath.Join(d.hwmon, "freq2_input")); ok && v > 0 {
 				dyn.MemClockMHz = models.Some(float64(v) / 1e6)
 			}
 		} else if !c.warned["hwmon:"+d.st.ID] {
@@ -242,7 +243,7 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 func (*Collector) Close() error { return nil }
 
 func readPower(hwmon, name string) models.Opt[float64] {
-	if v, ok := readUint(filepath.Join(hwmon, name)); ok && v > 0 {
+	if v, ok := fsutil.ReadUint(filepath.Join(hwmon, name)); ok && v > 0 {
 		return models.Some(float64(v) / 1e6)
 	}
 	return models.None[float64]()
@@ -250,19 +251,19 @@ func readPower(hwmon, name string) models.Opt[float64] {
 
 // readFan prefers the PWM duty cycle and falls back to the fan RPM sensor.
 func readFan(hwmon string) (pct, rpm models.Opt[float64]) {
-	if en, ok := readUint(filepath.Join(hwmon, "pwm1_enable")); ok && en > 0 {
-		if v, ok := readUint(filepath.Join(hwmon, "pwm1")); ok {
+	if en, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1_enable")); ok && en > 0 {
+		if v, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1")); ok {
 			max := uint64(255)
-			if m, ok := readUint(filepath.Join(hwmon, "pwm1_max")); ok && m > 0 {
+			if m, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1_max")); ok && m > 0 {
 				max = m
 			}
 			pct = models.Some(float64(v) / float64(max) * 100)
 		}
 	}
-	if v, ok := readUint(filepath.Join(hwmon, "fan1_input")); ok {
+	if v, ok := fsutil.ReadUint(filepath.Join(hwmon, "fan1_input")); ok {
 		rpm = models.Some(float64(v))
 		if !pct.OK {
-			if m, ok := readUint(filepath.Join(hwmon, "fan1_max")); ok && m > 0 {
+			if m, ok := fsutil.ReadUint(filepath.Join(hwmon, "fan1_max")); ok && m > 0 {
 				pct = models.Some(float64(v) / float64(m) * 100)
 			}
 		}
@@ -328,18 +329,6 @@ func readPCIeBW(path string) ([2]float64, bool) {
 	out[0] = rx * payload / 1024
 	out[1] = tx * payload / 1024
 	return out, true
-}
-
-func readUint(path string) (uint64, bool) {
-	b, err := os.ReadFile(path)
-	if err != nil {
-		return 0, false
-	}
-	v, err := strconv.ParseUint(strings.TrimSpace(string(b)), 10, 64)
-	if err != nil {
-		return 0, false
-	}
-	return v, true
 }
 
 var (
