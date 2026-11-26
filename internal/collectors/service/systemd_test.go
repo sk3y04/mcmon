@@ -160,9 +160,15 @@ func TestScenarioCSubscribeFailure(t *testing.T) {
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
 	c := newTestCollector(f, models.ScopeSystem)
 	c.Collect(context.Background(), time.Unix(0, 0))
+	// Without signals the re-list is throttled: a monitor must not spend a
+	// second on D-Bus every tick just because Subscribe failed.
 	c.Collect(context.Background(), time.Unix(1, 0))
+	if f.listByNamesCalls != 1 {
+		t.Fatalf("unsubscribed refresh was not throttled: %d listings in 1 s", f.listByNamesCalls)
+	}
+	c.Collect(context.Background(), time.Unix(31, 0))
 	if f.listByNamesCalls != 2 {
-		t.Fatalf("every collect must be a full refresh: %d", f.listByNamesCalls)
+		t.Fatalf("unsubscribed refresh did not resume after the interval: %d listings", f.listByNamesCalls)
 	}
 	w := c.TakeWarnings()
 	found := false
@@ -280,4 +286,70 @@ func TestDoMapsActions(t *testing.T) {
 	if err := c.Do(context.Background(), models.Service{Name: "x.service", Scope: models.ScopeSystem}, ActionStop); err == nil {
 		t.Fatal("permission errors must propagate")
 	}
+}
+
+// TestInstanceUnitUsesTemplateUnitFile is the regression test for instance
+// units reporting Enabled=false: foo@bar.service is enabled by foo@.service.
+func TestInstanceUnitUsesTemplateUnitFile(t *testing.T) {
+	f := newFake()
+	f.files = []unitFileInfo{
+		{Path: "/usr/lib/systemd/system/getty@.service", State: "enabled"},
+		{Path: "/usr/lib/systemd/system/sshd.service", State: "disabled"},
+	}
+	f.byNames = []unitInfo{
+		unit("getty@tty1.service", "loaded", "active", "/u/getty1"),
+		unit("sshd.service", "loaded", "inactive", "/u/sshd"),
+	}
+	c := newTestCollector(f, models.ScopeSystem)
+	svcs, err := c.Collect(context.Background(), time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := byName(svcs)
+	inst, ok := m["getty@tty1.service"]
+	if !ok {
+		t.Fatalf("instance unit missing: %+v", svcs)
+	}
+	if !inst.Enabled {
+		t.Fatalf("getty@tty1.service Enabled = false, want true (template is enabled)")
+	}
+	if !inst.FilePath.OK || inst.FilePath.V != "/usr/lib/systemd/system/getty@.service" {
+		t.Fatalf("FilePath = %+v, want the template path", inst.FilePath)
+	}
+	if m["sshd.service"].Enabled {
+		t.Fatal("sshd.service reported enabled with a disabled unit file")
+	}
+}
+
+// TestUnsubscribedRefreshPicksUpProperties checks that the throttled full
+// refresh rebuilds the units, so MainPID is not frozen forever when signals are
+// unavailable.
+func TestUnsubscribedRefreshPicksUpProperties(t *testing.T) {
+	f := newFake()
+	f.subscribeErr = context.DeadlineExceeded
+	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
+	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
+	c := newTestCollector(f, models.ScopeSystem)
+	if got := byName(mustCollect(t, c, time.Unix(0, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
+		t.Fatalf("first sample pid = %d, want 100", got.PID.Or(0))
+	}
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 200}
+	// Inside the throttle window: the cached unit is served as-is.
+	if got := byName(mustCollect(t, c, time.Unix(1, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
+		t.Fatalf("throttled sample pid = %d, want the cached 100", got.PID.Or(0))
+	}
+	// After the interval the unit is rebuilt and the new MainPID appears.
+	if got := byName(mustCollect(t, c, time.Unix(31, 0)))["sshd.service"]; got.PID.Or(0) != 200 {
+		t.Fatalf("refreshed pid = %d, want 200", got.PID.Or(0))
+	}
+}
+
+func mustCollect(t *testing.T, c *systemdCollector, now time.Time) []models.Service {
+	t.Helper()
+	svcs, err := c.Collect(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return svcs
 }

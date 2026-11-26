@@ -3,6 +3,7 @@ package drmfd
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -188,7 +189,7 @@ func (s *Sweeper) pids() ([]uint32, error) {
 // caller, so no locking is needed here.
 func (s *Sweeper) sweepShard(ctx context.Context, pids []uint32, full bool) sweepResult {
 	res := sweepResult{had: map[uint32]bool{}, denied: map[uint32]bool{}}
-	buf := make([]byte, 8192)
+	buf := make([]byte, 8192) // first chunk; readFdinfo continues past it
 	for _, pid := range pids {
 		if ctx.Err() != nil {
 			return res
@@ -262,17 +263,42 @@ func (s *Sweeper) stat(name string) (os.FileInfo, error) {
 	return os.Stat(name)
 }
 
+// fdinfoLimit bounds one fdinfo read. A client with many engine keys can exceed
+// 8 KiB, and a short read used to drop everything past the buffer.
+const fdinfoLimit = 64 << 10
+
 func (s *Sweeper) readFdinfo(pid uint32, fd string, buf []byte) (Record, bool) {
 	f, err := os.Open(filepath.Join(s.ProcRoot, strconv.FormatUint(uint64(pid), 10), "fdinfo", fd))
 	if err != nil {
 		return Record{}, false
 	}
-	n, _ := f.Read(buf)
-	_ = f.Close()
+	defer f.Close()
+	n, err := f.Read(buf)
 	if n <= 0 {
 		return Record{}, false
 	}
-	return Parse(buf[:n])
+	if err == io.EOF || err == nil && n < len(buf) {
+		return Parse(buf[:n])
+	}
+	// The buffer filled up: read the rest instead of truncating the record.
+	rest, rerr := io.ReadAll(io.LimitReader(f, fdinfoLimit))
+	if rerr != nil {
+		s.noteWarning(fmt.Sprintf("fdinfo read: %v", pathErrReason(rerr)))
+	}
+	full := make([]byte, 0, n+len(rest))
+	full = append(full, buf[:n]...)
+	full = append(full, rest...)
+	if len(full) >= fdinfoLimit {
+		s.noteWarning("fdinfo larger than 64 KiB, truncated")
+	}
+	return Parse(full)
+}
+
+// noteWarning records a warning for the next Warnings() call.
+func (s *Sweeper) noteWarning(msg string) {
+	s.mu.Lock()
+	s.warnings = append(s.warnings, "drmfd: "+msg)
+	s.mu.Unlock()
 }
 
 // isDRMChar reports whether st is a character device with DRM's major (226).

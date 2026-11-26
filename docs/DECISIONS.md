@@ -82,3 +82,13 @@ Spec references are to `docs/SPEC.md`.
 | P6-4 | Static inputs are cached: CPU name/sockets/caches/topology 30 s, interface kind+speed 5 s, addresses 10 s, PATH lookups per process name. | Each is expensive and slow-changing; the caches are the difference between 12 % and 4.6 % of one core on a 950-PID host. |
 | P6-5 | Actions run in Cmds through injected `Actions` callbacks; the TUI never imports a concrete collector. | Keeps `internal/tui` limited to `models` and the generic `collectors` package, and keeps `Update` non-blocking. |
 | P6-6 | `?` expands the footer help instead of a modal overlay. | A modal would have to displace the table and fight the golden frames; the key map is short enough for one line. |
+
+## Review fixes
+
+| # | Decision | Reason |
+|---|---|---|
+| P7-1 | When the bus rejects `Subscribe`, the services collector re-lists at most every 30 s instead of on every Collect. | A failed subscription is common on headless hosts; a full `ListUnitFiles` + `ListUnitsByNames` + per-unit `UnitProps` costs seconds and repeats forever. 30 s matches the "changes rarely" nature of unit state, and the full rebuild still refreshes MainPID/User. |
+| P7-2 | The GPU registry re-discovers every 30 s and immediately when a vendor sample reports an unknown device. | Discovery is cheap relative to sampling, and the previous "once per process" behaviour made hot-plug structurally impossible while the docs claimed it was supported. |
+| P7-3 | Sparkline rings advance only on their own domain's update. | The Phase 6 layout specifies a 120-sample history at the sampling interval; pushing on every message made the time axis five times too fast and smeared each sample. |
+| P7-4 | `aggregator.Build` owns `Usage.GPUPct`/`GPUMemBytes` and recomputes them from zero. | The previous `+=` made Build non-idempotent: a second call over the same process map doubled GPU usage. Owning the fields is cheaper than copying 1000 structs per tick. |
+| P7-5 | The 10 s address refresh is exercised in tests through an injected `addrsFn`. | Address lookups only run against a live `/sys`, which is why the append bug survived every fixture test; the seam lets the fixture tree drive the refresh path. |

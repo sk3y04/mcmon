@@ -2,8 +2,10 @@ package drmfd
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -142,5 +144,53 @@ func TestSweepMissingProc(t *testing.T) {
 	s := NewSweeper(SweeperOptions{ProcRoot: filepath.Join(t.TempDir(), "nope")})
 	if _, err := s.Sweep(context.Background(), time.Unix(0, 0)); err == nil {
 		t.Fatal("missing proc root must return an error")
+	}
+}
+
+// TestSweepReadsWholeFdinfo is the regression test for the single 8 KiB Read:
+// keys past the first buffer were silently dropped.
+func TestSweepReadsWholeFdinfo(t *testing.T) {
+	root := t.TempDir()
+	pidDir := filepath.Join(root, "4242")
+	if err := os.MkdirAll(filepath.Join(pidDir, "fd"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(pidDir, "fdinfo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/dri/renderD129", filepath.Join(pidDir, "fd", "3")); err != nil {
+		t.Fatal(err)
+	}
+
+	var b strings.Builder
+	b.WriteString("pos:\t0\nflags:\t02100002\n")
+	b.WriteString("drm-driver:\txe\ndrm-pdev:\t0000:43:00.0\ndrm-client-id:\t7\n")
+	for i := 0; b.Len() < 9000; i++ {
+		fmt.Fprintf(&b, "padding-key-%05d:\t%d\n", i, i)
+	}
+	// Past 8 KiB: a short read loses exactly these two lines.
+	b.WriteString("drm-memory-vram:\t2048 KiB\ndrm-engine-render:\t1000000 ns\n")
+	if err := os.WriteFile(filepath.Join(pidDir, "fdinfo", "3"), []byte(b.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	s := NewSweeper(SweeperOptions{ProcRoot: root, Workers: 1})
+	s.Stat = func(string) (os.FileInfo, error) { return charDev(226, 129), nil }
+	items, err := s.Sweep(context.Background(), time.Unix(0, 0))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 {
+		t.Fatalf("items = %d, want 1", len(items))
+	}
+	rec := items[0].Rec
+	if rec.Driver != "xe" || rec.ClientID != 7 {
+		t.Fatalf("header lost: %+v", rec)
+	}
+	if got := rec.Mem["drm-memory-vram"]; got != 2048*1024 {
+		t.Fatalf("drm-memory-vram = %d, want %d (tail of the file dropped?)", got, 2048*1024)
+	}
+	if got := rec.EngineNS["render"]; got != 1000000 {
+		t.Fatalf("drm-engine-render = %d, want 1000000", got)
 	}
 }

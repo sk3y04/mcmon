@@ -246,27 +246,27 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cpu = msg.Snap
 		m.uptime = msg.Snap.UptimeSeconds
 		m.addWarnings("cpu", msg.Warnings)
-		m.pushRings()
+		m.pushRings("cpu")
 		return m, m.rearmCPU()
 	case MemMsg:
 		m.mem = msg.Snap
 		m.addWarnings("memory", msg.Warnings)
-		m.pushRings()
+		m.pushRings("mem")
 		return m, m.rearmMem()
 	case DiskMsg:
 		m.disks = msg.Snap
 		m.addWarnings("disk", msg.Warnings)
-		m.pushRings()
+		m.pushRings("disk")
 		return m, m.rearmDisk()
 	case NetMsg:
 		m.nets = msg.Snap
 		m.addWarnings("network", msg.Warnings)
-		m.pushRings()
+		m.pushRings("net")
 		return m, m.rearmNet()
 	case GPUMsg:
 		m.gpus = msg.Snap
 		m.addWarnings("gpu", msg.Warnings)
-		m.pushRings()
+		m.pushRings("gpu")
 		return m, m.rearmGPU()
 	case ProcMsg:
 		m.table = msg.Snap
@@ -294,16 +294,59 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// pushRings records the current value of every performance device.
-func (m *Model) pushRings() {
-	for _, d := range m.devices() {
-		ring := m.rings[d.key]
-		if ring == nil {
-			ring = NewRing(120)
-			m.rings[d.key] = ring
-		}
-		ring.Push(d.raw)
+// pushRings records one sample for the devices of the given kinds. Each device
+// is pushed only when its own domain publishes an update, so a 120-sample ring
+// spans 120 intervals instead of 120/5 of one.
+func (m *Model) pushRings(kinds ...string) {
+	want := map[string]bool{}
+	for _, k := range kinds {
+		want[k] = true
 	}
+	for _, d := range m.devices() {
+		if len(want) > 0 && !want[d.kind] {
+			continue
+		}
+		m.pushRing(d.key, d.raw)
+		switch d.kind {
+		case "disk":
+			for _, disk := range m.disks {
+				if disk.ID != d.id {
+					continue
+				}
+				m.pushRing(d.key+":read", disk.ReadBps)
+				m.pushRing(d.key+":write", disk.WriteBps)
+			}
+		case "net":
+			for _, n := range m.nets {
+				if n.Name != d.id {
+					continue
+				}
+				m.pushRing(d.key+":rx", n.RxBps)
+				m.pushRing(d.key+":tx", n.TxBps)
+			}
+		case "gpu":
+			for _, g := range m.gpus {
+				if g.Static.ID != d.id {
+					continue
+				}
+				if g.Dynamic.VRAMUsed.OK && g.Dynamic.VRAMTotal.OK && g.Dynamic.VRAMTotal.V > 0 {
+					m.pushRing(d.key+":vram", float64(g.Dynamic.VRAMUsed.V)/float64(g.Dynamic.VRAMTotal.V)*100)
+				}
+				if g.Dynamic.GTTUsed.OK && g.Dynamic.GTTTotal.OK && g.Dynamic.GTTTotal.V > 0 {
+					m.pushRing(d.key+":gtt", float64(g.Dynamic.GTTUsed.V)/float64(g.Dynamic.GTTTotal.V)*100)
+				}
+			}
+		}
+	}
+}
+
+func (m *Model) pushRing(key string, v float64) {
+	ring := m.rings[key]
+	if ring == nil {
+		ring = NewRing(120)
+		m.rings[key] = ring
+	}
+	ring.Push(v)
 }
 
 func (m *Model) clampSelection() {

@@ -378,3 +378,35 @@ TUI CPU on this 950-PID host at --interval=1s: 4.62 % of one core
   search cache in the app matcher (kernel threads and other-user processes were
   re-stating every PATH entry each second), and cached cmdline/exe/task counts
   keyed by starttime.
+
+## Review fixes (branch `review-fixes`)
+
+A full read-through of the merged tree found twelve defects worth fixing. Each
+one has a regression test that fails against the pre-fix code; the two that were
+verified by reverting the fix are marked (verified).
+
+| # | Defect | Fix | Regression test |
+|---|---|---|---|
+| 1 | Network address cache used `append` on every 10 s refresh, so the list doubled forever (2 → 4 → 8 …). Proven live at t+11 s. | The cache entry is rebuilt per interface on each refresh; the lookup is behind `addrsFn` so the 10 s path is testable against a fixture root. | `network.TestAddressRefreshReplacesNotAppends`, `…DropsRemovedInterface` (verified: fails on the old code with 2→4) |
+| 2 | `X` (SIGKILL) on the Apps tab sent SIGTERM: the confirmation dropped the signal and `runConfirmed` hard-coded TERM. | The action carries the signal (`kill-app:KILL`); both app and process paths share the encoded signal. | `tui.TestAppsSigkillSendsSigkill`, `TestAppsSigtermSendsSigterm` |
+| 3 | With `Actions.Kill == nil` and `Actions.Service != nil`, pressing `x` called a nil func inside a Cmd (panic). | Each branch guards the callback it is about to use. | `tui.TestMissingKillActionDoesNotPanic` |
+| 4 | `pushRings` ran on every domain message, so each ring advanced five times per second and "120 samples" meant 24 s. | `pushRings(kinds...)` pushes only the devices of the domain that published. | `tui.TestRingCadencePerDomain` |
+| 5 | Disk read/write, network rx/tx and GPU VRAM/GTT graphs required by the Phase 6 layout were missing (numbers only). | Per-series rings (`:read`, `:write`, `:rx`, `:tx`, `:vram`, `:gtt`) and a sparkline row for each in the detail panes. | `tui.TestDetailGraphsPresent` |
+| 6 | `Discover` ran once per process lifetime and appended to its maps: a hot-plugged GPU never appeared, a removed one stayed forever. | `Discover` rebuilds the device set and swaps it in; `Feed` re-discovers every 30 s and immediately when a sample mentions an unknown device. | `gpu.TestRediscoverReplacesDeviceSet`, `TestFeedRediscoversOnUnknownDevice`, `TestFeedRediscoveryInterval` |
+| 7 | `Enabled` was false for every instance unit (`getty@tty1.service` looked up as `getty@tty1.service`, file keyed `getty@.service`). | Instance names map to their template key; the exact name is still tried first. | `service.TestInstanceUnitUsesTemplateUnitFile` |
+| 8 | When `Subscribe` failed, every Collect did a full D-Bus listing (≈2.6 s wall here) and never refreshed MainPID. | The unsubscribed path re-lists at most every 30 s and rebuilds the units, so properties refresh. | `service.TestScenarioCSubscribeFailure` (rewritten to the new contract), `TestUnsubscribedRefreshPicksUpProperties` |
+| 9 | fdinfo was read with one 8 KiB `Read`, silently dropping everything past the buffer. | Read the first chunk, then `io.ReadAll(io.LimitReader(…, 64 KiB))`; warn when the limit is hit. | `drmfd.TestSweepReadsWholeFdinfo` (verified: fails on the old code, vram = 0) |
+| 10 | After `tea.Program.Run` returned nothing cancelled the collectors, and `Registry.Close` could tear down NVML under an in-flight sample. | `runTUI` owns a cancellable context and a `feedGroup` WaitGroup: cancel, wait (5 s cap), then Close. | `main.TestFeedGroupWaitsForRunners`, `TestFeedGroupWaitTimesOut` |
+| 11 | `dedupeTotalChanged` recomputed `PrimaryPIDs`, `MergedUsage` and `AppStats` for every app on every tick. | `AppStatsWithNaive` returns the de-duplicated and naive totals from one pass; `sameUsage` compares them. | `aggregator.TestBuildAppStatsDedupe` |
+| 12 | `Build` added into `p.Usage.GPUPct` without resetting, so a second build doubled GPU usage. | Build owns the GPU fields and recomputes them from zero. | `aggregator.TestBuildIsIdempotent` |
+
+Gate on the branch: `gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok
+/ test -race: ok`. Live: `./mcmon --dump-json --interval=1s` still valid (unique
+addresses per interface), TUI runs at 4.50 % of one core with all domains.
+
+Not addressed here (listed in the review, still open): filter semantics per tab,
+the tree glyph on every row, orphan processes invisible in the process list,
+`cpu.go` duplicate assignments and the `parseStat` shadowing, missing
+`internal/models` tests, ANSI bytes baked into the golden files, and the
+`build.go` GPU-field ownership being a struct mutation rather than an explicit
+copy.

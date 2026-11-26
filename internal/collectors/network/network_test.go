@@ -164,3 +164,73 @@ func TestLiveNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// TestAddressRefreshReplacesNotAppends is the regression test for the address
+// list doubling on every 10 s refresh: the cache must be rebuilt, not appended
+// to. Before the fix this test failed with 2 -> 4 addresses at t+11s.
+func TestAddressRefreshReplacesNotAppends(t *testing.T) {
+	sys := mkSys(t)
+	c := New(Options{SysRoot: sys})
+	calls := 0
+	c.addrsFn = func(name string) []string {
+		calls++
+		if name != "eth0" {
+			return nil
+		}
+		return []string{"192.168.0.5/24", "fe80::1/64"}
+	}
+	now := time.Now()
+	first, err := c.Collect(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := len(find(t, first, "eth0").Addrs); got != 2 {
+		t.Fatalf("first sample: %d addresses, want 2", got)
+	}
+	// Cross the 10 s address-refresh boundary several times.
+	for i := 1; i <= 3; i++ {
+		snap, err := c.Collect(context.Background(), now.Add(time.Duration(i)*11*time.Second))
+		if err != nil {
+			t.Fatal(err)
+		}
+		eth := find(t, snap, "eth0")
+		if len(eth.Addrs) != 2 {
+			t.Fatalf("refresh %d: %d addresses, want 2 (%v)", i, len(eth.Addrs), eth.Addrs)
+		}
+		for _, a := range eth.Addrs {
+			if a != "192.168.0.5/24" && a != "fe80::1/64" {
+				t.Fatalf("unexpected address %q", a)
+			}
+		}
+	}
+	if calls < 4 {
+		t.Fatalf("address provider called %d times, want >= 4 (one per refresh)", calls)
+	}
+}
+
+// TestAddressRefreshDropsRemovedInterface checks the cache is pruned when an
+// interface disappears between refreshes.
+func TestAddressRefreshDropsRemovedInterface(t *testing.T) {
+	sys := mkSys(t)
+	c := New(Options{SysRoot: sys})
+	c.addrsFn = func(name string) []string { return []string{"10.0.0.1/8"} }
+	now := time.Now()
+	if _, err := c.Collect(context.Background(), now); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(filepath.Join(sys, "class/net/eth0")); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := c.Collect(context.Background(), now.Add(11*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, n := range snap {
+		if n.Name == "eth0" {
+			t.Fatal("removed interface still reported")
+		}
+	}
+	if _, ok := c.addrs["eth0"]; ok {
+		t.Fatal("address cache kept an entry for a removed interface")
+	}
+}

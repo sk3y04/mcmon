@@ -31,7 +31,10 @@ type Registry struct {
 	statics    map[string]models.GPUStatic
 	owner      map[string]GPUCollector // device ID -> collector
 	active     []GPUCollector          // collectors whose Discover succeeded
-	Warnings   []string
+	// needsRediscover is set by Sample when a vendor reports a device that
+	// Discover has never seen (hot-plug).
+	needsRediscover bool
+	Warnings        []string
 }
 
 // NewRegistry builds a registry. Order of collectors is irrelevant.
@@ -43,7 +46,14 @@ func NewRegistry(sw FdinfoSweeper, cs ...GPUCollector) *Registry {
 // Discover probes every collector. ErrVendorAbsent is not a warning, but a
 // collector may explain an absence that the user can act on (for example an
 // NVIDIA driver present while the binary was built without NVML support).
+// Discover is re-runnable: it rebuilds the device set from scratch so that a
+// device which disappeared cannot survive a re-discovery, and a hot-plugged one
+// appears within one call. The new maps are swapped in whole, so a vendor that
+// fails transiently cannot leave the registry half-populated.
 func (r *Registry) Discover(ctx context.Context) {
+	active := make([]GPUCollector, 0, len(r.collectors))
+	statics := make(map[string]models.GPUStatic, len(r.statics))
+	owner := make(map[string]GPUCollector, len(r.owner))
 	for _, c := range r.collectors {
 		devs, err := c.Discover(ctx)
 		if err != nil {
@@ -61,12 +71,18 @@ func (r *Registry) Discover(ctx context.Context) {
 		if len(devs) == 0 {
 			continue
 		}
-		r.active = append(r.active, c)
+		active = append(active, c)
 		for _, d := range devs {
-			r.statics[d.ID], r.owner[d.ID] = d, c
+			statics[d.ID], owner[d.ID] = d, c
 		}
 	}
+	r.active, r.statics, r.owner = active, statics, owner
+	r.needsRediscover = false
 }
+
+// NeedsRediscover reports whether the last Sample saw a device the registry has
+// no static record for, i.e. a hot-plug since the last Discover.
+func (r *Registry) NeedsRediscover() bool { return r.needsRediscover }
 
 // Sample takes one unified snapshot. Vendors run concurrently; the fdinfo sweep
 // runs concurrently with them.
@@ -119,6 +135,13 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		}()
 	}
 	wg.Wait()
+
+	// A device the registry has no static record for means a hot-plug.
+	for id := range dynamics {
+		if _, ok := r.statics[id]; !ok {
+			r.needsRediscover = true
+		}
+	}
 
 	// Attribute fdinfo records (single goroutine owns the tracker).
 	for _, it := range items {

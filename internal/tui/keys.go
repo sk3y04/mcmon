@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"strings"
 
 	tea "charm.land/bubbletea/v2"
 
@@ -176,7 +177,7 @@ func (m Model) handleSignal(key string) (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.confirm = &confirmation{question: fmt.Sprintf("%s every primary process of %s?", label, r.key),
-			action: "kill-app", name: r.key, pid: 0}
+			action: "kill-app:" + sig, name: r.key, pid: 0}
 		return m, nil
 	}
 	pid, err := parsePID(r.key)
@@ -220,38 +221,49 @@ func (m Model) handleServiceAction(key string) (tea.Model, tea.Cmd) {
 
 // runConfirmed executes a confirmed action inside a Cmd.
 func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
-	if m.opts.Actions.Kill == nil && m.opts.Actions.Service == nil {
-		m.status = "actions unavailable"
-		return m, nil
-	}
+	// Guard the callback this action is about to use: a partial Actions struct
+	// must produce a message, never a nil call inside a Cmd goroutine.
 	switch {
-	case cf.action == "kill-app":
+	case strings.HasPrefix(cf.action, "kill-app:"):
+		sig := strings.TrimPrefix(cf.action, "kill-app:")
 		app, ok := m.appByKey(cf.name)
 		if !ok {
 			return m, nil
 		}
-		pids := append([]uint32(nil), app.Primary...)
 		kill := m.opts.Actions.Kill
+		if kill == nil {
+			m.status = "actions unavailable"
+			return m, nil
+		}
+		pids := append([]uint32(nil), app.Primary...)
 		return m, func() tea.Msg {
 			var firstErr error
 			for _, pid := range pids {
-				if err := kill(pid, "TERM"); err != nil && firstErr == nil {
+				if err := kill(pid, sig); err != nil && firstErr == nil {
 					firstErr = err
 				}
 			}
-			return ActionMsg{Verb: "SIGTERM", Name: cf.name, Err: firstErr}
+			return ActionMsg{Verb: "SIG" + sig, Name: cf.name, Err: firstErr}
 		}
-	case len(cf.action) > 5 && cf.action[:5] == "kill:":
-		sig := cf.action[5:]
-		pid := cf.pid
+	case strings.HasPrefix(cf.action, "kill:"):
+		sig := strings.TrimPrefix(cf.action, "kill:")
 		kill := m.opts.Actions.Kill
+		if kill == nil {
+			m.status = "actions unavailable"
+			return m, nil
+		}
+		pid := cf.pid
 		return m, func() tea.Msg {
 			return ActionMsg{Verb: "SIG" + sig, Name: fmt.Sprintf("%d", pid), Err: kill(pid, sig)}
 		}
-	case len(cf.action) > 8 && cf.action[:8] == "service:":
-		action := cf.action[8:]
-		svc := cf.svc
+	case strings.HasPrefix(cf.action, "service:"):
+		action := strings.TrimPrefix(cf.action, "service:")
 		do := m.opts.Actions.Service
+		if do == nil {
+			m.status = "actions unavailable"
+			return m, nil
+		}
+		svc := cf.svc
 		return m, func() tea.Msg {
 			return ActionMsg{Verb: action, Name: svc.Name, Err: do(svc, action)}
 		}

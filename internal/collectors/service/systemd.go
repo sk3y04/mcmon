@@ -100,6 +100,7 @@ type backend struct {
 	subscribed  bool
 	full        bool
 	initialised bool
+	lastFull    time.Time
 	warnings    []string
 	warned      map[string]bool
 	onReload    func()
@@ -245,11 +246,21 @@ func (c *systemdCollector) Do(ctx context.Context, svc models.Service, a Action)
 	return fmt.Errorf("no bus for scope %s", svc.Scope)
 }
 
+// unsubscribedRefreshInterval bounds the full re-list when the bus refused our
+// match rules. Without signals a re-list is the only way to notice a change,
+// but doing it on every Collect costs seconds on a 300-unit host.
+const unsubscribedRefreshInterval = 30 * time.Second
+
 // refresh implements the listing algorithm (spec 1.12 steps 1-8).
 func (b *backend) refresh(ctx context.Context, now time.Time) []models.Service {
 	b.drain()
-	if b.full || !b.initialised || !b.subscribed {
-		b.fullRefresh(ctx)
+	switch {
+	case !b.initialised, b.full:
+		b.fullRefresh(ctx, now)
+	case !b.subscribed:
+		if now.Sub(b.lastFull) >= unsubscribedRefreshInterval {
+			b.fullRefresh(ctx, now)
+		}
 	}
 	out := make([]models.Service, 0, len(b.cache))
 	for _, s := range b.cache {
@@ -311,7 +322,8 @@ func (b *backend) apply(sig busSignal) {
 }
 
 // fullRefresh re-lists units and reconciles the cache.
-func (b *backend) fullRefresh(ctx context.Context) {
+func (b *backend) fullRefresh(ctx context.Context, now time.Time) {
+	b.lastFull = now
 	files, err := b.api.ListUnitFiles()
 	if err != nil {
 		b.warnOnce("listunitfiles", "systemd: ListUnitFiles: %v", err)
@@ -342,7 +354,9 @@ func (b *backend) fullRefresh(ctx context.Context) {
 		if u.LoadState == "not-found" || !hasWantedSuffix(u.Name) {
 			continue
 		}
-		if old, ok := b.cache[u.ObjectPath]; ok {
+		if old, ok := b.cache[u.ObjectPath]; ok && b.subscribed {
+			// Signals keep the properties fresh; only the listed fields are
+			// updated here. Without signals the unit is rebuilt below.
 			old.Name = u.Name
 			old.LoadState = u.LoadState
 			old.ActiveState = u.ActiveState
@@ -361,7 +375,11 @@ func (b *backend) fullRefresh(ctx context.Context) {
 			Running:     u.ActiveState == "active",
 			Failed:      u.ActiveState == "failed",
 		}
-		if f, ok := b.unitFiles[unitFileNameFromName(u.Name)]; ok {
+		f, ok := b.unitFiles[unitFileNameFromName(u.Name)]
+		if !ok {
+			f, ok = b.unitFiles[u.Name]
+		}
+		if ok {
 			s.Enabled = f.State == "enabled"
 			s.FilePath = models.Some(f.Path)
 		}
@@ -421,15 +439,25 @@ func hasWantedSuffix(name string) bool {
 		strings.HasSuffix(name, ".mount")
 }
 
-// unitFileName returns the basename of a unit file with the instance marker
-// removed ("foo@.service" -> "foo.service").
+// unitFileName returns the basename of a unit file. Templates keep their "@."
+// form: it is the key that instance units are mapped onto.
 func unitFileName(path string) string {
-	return strings.ReplaceAll(basePath(path), "@.", ".")
+	return basePath(path)
 }
 
-// unitFileNameFromName maps a listed unit name to its unit-file key.
+// unitFileNameFromName maps a listed unit name to its unit-file key. An
+// instance (foo@bar.service) is enabled by its template file (foo@.service),
+// so the instance part is dropped; a template or plain name is returned as is.
 func unitFileNameFromName(name string) string {
-	return strings.ReplaceAll(name, "@.", ".")
+	at := strings.IndexByte(name, '@')
+	if at < 0 || strings.HasPrefix(name[at+1:], ".") {
+		return name
+	}
+	dot := strings.LastIndexByte(name, '.')
+	if dot < at {
+		return name
+	}
+	return name[:at+1] + name[dot:]
 }
 
 func basePath(p string) string {

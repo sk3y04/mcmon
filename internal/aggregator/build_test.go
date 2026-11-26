@@ -54,10 +54,10 @@ func TestBuildAppStatsDedupe(t *testing.T) {
 	if u.MemoryBytes != 100 {
 		t.Fatalf("usage = %+v", u)
 	}
-	if !dedupeTotalChanged(procs, []uint32{103, 100, 103}) {
+	if _, dedup, naive := AppStatsWithNaive(procs, []uint32{103, 100, 103}); sameUsage(naive, dedup) {
 		t.Error("two overlapping primaries must report a changed total")
 	}
-	if dedupeTotalChanged(procs, []uint32{100, 101, 102}) {
+	if _, dedup, naive := AppStatsWithNaive(procs, []uint32{100, 101, 102}); !sameUsage(naive, dedup) {
 		t.Error("a single primary cannot double count")
 	}
 }
@@ -78,5 +78,30 @@ func TestBuildSumRule(t *testing.T) {
 	}
 	if u.MemoryBytes != 150 || u.CPUPct != 2 {
 		t.Fatalf("usage = %+v", u)
+	}
+}
+
+// TestBuildIsIdempotent is the regression test for Build mutating the process
+// GPU fields with +=: a second Build over the same processes doubled them.
+func TestBuildIsIdempotent(t *testing.T) {
+	procs := map[uint32]*models.Process{
+		100: mkProc(100, 1, 10),
+	}
+	gpus := []models.GPUSnapshot{
+		{Static: models.GPUStatic{ID: "0000:01:00.0"},
+			Procs: map[uint32]models.GPUProcessUsage{
+				100: {PID: 100, GPUPct: models.Some(12.5), MemoryBytes: models.Some(uint64(1 << 20)), Valid: true},
+			}},
+	}
+	first, _ := Build(procs, gpus, nil, time.Unix(0, 0))
+	if got := first.Procs[100].Usage.GPUPct; got != 12.5 {
+		t.Fatalf("first build GPUPct = %v, want 12.5", got)
+	}
+	second, _ := Build(procs, gpus, nil, time.Unix(1, 0))
+	if got := second.Procs[100].Usage.GPUPct; got != 12.5 {
+		t.Fatalf("second build GPUPct = %v, want 12.5 (double counting)", got)
+	}
+	if got := second.Procs[100].Usage.GPUMemBytes; got != 1<<20 {
+		t.Fatalf("second build GPUMemBytes = %d, want %d", got, 1<<20)
 	}
 }
