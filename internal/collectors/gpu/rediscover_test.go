@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/example/mcmon/internal/collectors/gpu"
+	"github.com/example/mcmon/internal/collectors/gpu/intel"
 	"github.com/example/mcmon/internal/models"
 )
 
@@ -119,4 +120,58 @@ func mustCollect(t *testing.T, f *gpu.Feed, ctx context.Context, now time.Time) 
 		t.Fatal(err)
 	}
 	return snaps
+}
+
+// countingSweeper records how often the fdinfo walk actually ran.
+type countingSweeper struct {
+	calls int
+	items []gpu.FdinfoItem
+}
+
+func (c *countingSweeper) Sweep(context.Context, time.Time) ([]gpu.FdinfoItem, error) {
+	c.calls++
+	return c.items, nil
+}
+
+// TestSweepEveryThinsTheWalk is the regression test for --gpu-proc-every being
+// parsed and then ignored: with N=3 the walk must run on the first tick and then
+// every third one, carrying the previous attribution in between.
+func TestSweepEveryThinsTheWalk(t *testing.T) {
+	sw := &countingSweeper{items: []gpu.FdinfoItem{{PID: 10, Rec: rec("xe", "0000:03:00.0", 1)}}}
+	r := gpu.NewRegistry(sw, intel.NewWithOptions(intel.Options{SysRoot: fixtureSys}))
+	r.SetSweepEvery(3)
+	ctx := context.Background()
+	r.Discover(ctx)
+
+	first := r.Sample(ctx, time.Unix(1000, 0)) // tick 1: forced sweep
+	if sw.calls != 1 {
+		t.Fatalf("first tick must sweep, calls = %d", sw.calls)
+	}
+	if len(first) == 0 || len(first[0].Procs) == 0 {
+		t.Fatalf("first tick has no process attribution: %+v", first)
+	}
+
+	second := r.Sample(ctx, time.Unix(1001, 0)) // tick 2: skip
+	if sw.calls != 1 {
+		t.Fatalf("sweep calls = %d on a skip tick, want 1", sw.calls)
+	}
+	if len(second) == 0 || len(second[0].Procs) == 0 {
+		t.Fatalf("process attribution not carried between sweeps: %+v", second)
+	}
+
+	r.Sample(ctx, time.Unix(1002, 0)) // tick 3: sweep
+	if sw.calls != 2 {
+		t.Fatalf("sweep calls = %d after the third tick, want 2", sw.calls)
+	}
+
+	// N < 1 means every tick.
+	sw2 := &countingSweeper{}
+	r2 := gpu.NewRegistry(sw2, intel.NewWithOptions(intel.Options{SysRoot: fixtureSys}))
+	r2.SetSweepEvery(0)
+	r2.Discover(ctx)
+	r2.Sample(ctx, time.Unix(2000, 0))
+	r2.Sample(ctx, time.Unix(2001, 0))
+	if sw2.calls != 2 {
+		t.Fatalf("every=0 must sweep every tick, got %d calls", sw2.calls)
+	}
 }

@@ -114,3 +114,13 @@ Spec references are to `docs/SPEC.md`.
 | # | Decision | Reason |
 |---|---|---|
 | P10-1 | Upgraded every indirect module that `go list -m -u all` reported and that the build actually needs; left `bitset` and `x/exp` alone. | SPEC §2.1 asks for the newest release of what we depend on. `go mod why` says the main module does not need those two, so "upgrading" them would only add require directives for unused code. |
+
+## CPU budget
+
+| # | Decision | Reason |
+|---|---|---|
+| P11-1 | `scripts/cpu-budget.sh` + `make budget` are the only accepted way to measure mcmon's CPU cost, and they print user and sys separately. | The previous figures came from a harness that read `cutime` where it meant `stime`, under-reporting by the whole system-time share (~2.2×). Printing both halves makes that class of error obvious. |
+| P11-2 | The process table samples at full rate only while the Apps/Processes tab is visible; otherwise every 5 s. | It is the most expensive domain (≈5.4 %) and no other tab needs per-second process data, except the GPU detail pane's top-5 list, which the 5 s cadence keeps warm. Mission Center refreshes its process page on the same principle. |
+| P11-3 | The fdinfo sweep honours the same visibility flag (1 tick when visible, 5 when not). | Per-process GPU attribution is only displayed on those tabs; the device-level utilisation that the Performance tab shows comes from a different source and stays at 1 Hz. |
+| P11-4 | Interface addresses refresh one shard per tick instead of all interfaces every 10 s. | `Interface.Addrs()` performs a full netlink dump per interface; 51 interfaces made it 60 % of the network domain. |
+| P11-5 | Disk vendor/model/kind/capacity are cached per device and pruned on disappearance. | They cannot change while the device exists, and re-reading them per tick cost more than the counters. |

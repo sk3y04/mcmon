@@ -151,6 +151,7 @@ func newSources(o options) sources {
 		intel.NewWithOptions(intel.Options{SysRoot: o.sysRoot}),
 		nvidia.NewWithOptions(nvidia.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 	)
+	reg.SetSweepEvery(o.gpuEvery)
 	return sources{
 		cpu:     cpu.New(cpu.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		memory:  memory.New(memory.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
@@ -355,7 +356,10 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	// The GPU store lets the process table reuse the newest GPU snapshot
 	// without sampling NVML twice.
 	store := &gpuStore{feed: src.gpu}
-	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher, apps: domains.has("apps")}
+	procVisible := &atomic.Bool{}
+	store.active = procVisible
+	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher,
+		apps: domains.has("apps"), active: procVisible}
 
 	group := &feedGroup{}
 	start := group.start
@@ -402,7 +406,8 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	}
 
 	model := tui.New(tui.Options{Feeds: f, Actions: actions,
-		Hostname: readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")), Interval: o.interval})
+		Hostname: readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")), Interval: o.interval,
+		ProcVisible: procVisible})
 	_, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
 
 	// Stop the collectors and WAIT for them before tearing down the device
@@ -449,13 +454,25 @@ func (g *feedGroup) wait(timeout time.Duration) bool {
 
 // gpuStore publishes the newest GPU snapshot for the process table.
 type gpuStore struct {
-	feed *gpu.Feed
-	ptr  atomic.Pointer[[]models.GPUSnapshot]
+	feed   *gpu.Feed
+	ptr    atomic.Pointer[[]models.GPUSnapshot]
+	active *atomic.Bool
 }
+
+// idleSweepEvery thins the fdinfo walk when no tab displays per-process GPU
+// data (Processes, Apps, or the GPU detail pane's top list).
+const idleSweepEvery = 5
 
 func (g *gpuStore) Name() string { return "gpu" }
 
 func (g *gpuStore) Collect(ctx context.Context, now time.Time) ([]models.GPUSnapshot, error) {
+	if g.active != nil {
+		if g.active.Load() {
+			g.feed.Registry().SetSweepEvery(1)
+		} else {
+			g.feed.Registry().SetSweepEvery(idleSweepEvery)
+		}
+	}
 	snaps, err := g.feed.Collect(ctx, now)
 	if err == nil {
 		g.ptr.Store(&snaps)
@@ -472,11 +489,23 @@ type processTable struct {
 	gpu     *gpuStore
 	matcher *appmatch.Matcher
 	apps    bool
+	active  *atomic.Bool // nil: always sample
+
+	lastAt    time.Time
+	lastTable models.ProcessTable
 }
+
+// idleRefresh is how often the process table is sampled while no tab shows it.
+// The GPU detail pane reads it for its top-process list, so it is never frozen.
+const idleRefresh = 5 * time.Second
 
 func (*processTable) Name() string { return "processes" }
 
 func (p *processTable) Collect(ctx context.Context, now time.Time) (models.ProcessTable, error) {
+	if p.active != nil && !p.active.Load() && now.Sub(p.lastAt) < idleRefresh {
+		return p.lastTable, nil
+	}
+	p.lastAt = now
 	procs, err := p.proc.Collect(ctx, now)
 	var gpus []models.GPUSnapshot
 	if p.gpu != nil {
@@ -489,6 +518,7 @@ func (p *processTable) Collect(ctx context.Context, now time.Time) (models.Proce
 		m = p.matcher
 	}
 	table, _ := aggregator.Build(procs, gpus, m, now)
+	p.lastTable = table
 	return table, err
 }
 

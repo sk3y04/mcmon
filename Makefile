@@ -1,7 +1,7 @@
 GO ?= go
 BIN := mcmon
 
-.PHONY: build test vet fmt gate clean
+.PHONY: build test vet fmt gate clean budget
 
 build:
 	$(GO) build -o $(BIN) ./cmd/mcmon
@@ -14,6 +14,11 @@ vet:
 
 test:
 	$(GO) test -race ./...
+
+# Measures mcmon's own CPU cost with the correct /proc fields (utime=$14,
+# stime=$15). See scripts/cpu-budget.sh for why the field choice matters.
+budget: build
+	./scripts/cpu-budget.sh
 
 gate:
 	@set -e; \

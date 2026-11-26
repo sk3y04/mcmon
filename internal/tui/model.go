@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -66,6 +67,11 @@ type Options struct {
 	Actions  Actions
 	Hostname string
 	Interval time.Duration
+	// ProcVisible is set to true while the Apps or Processes tab is on screen.
+	// The process table is the most expensive domain to sample, so main() uses
+	// this to slow it down when nobody is looking at it (Mission Center does the
+	// same: the process list refreshes only while its page is visible).
+	ProcVisible *atomic.Bool
 }
 
 // Tab indexes.
@@ -146,6 +152,15 @@ func New(o Options) Model {
 		apps:  tabState{expanded: map[string]bool{}},
 		procs: tabState{expanded: map[string]bool{}},
 		svc:   tabState{expanded: map[string]bool{}},
+	}
+}
+
+// setTab changes the active tab and publishes whether the process table is on
+// screen, so main() can slow that collector down while nobody looks at it.
+func (m *Model) setTab(tab int) {
+	m.tab = tab
+	if m.opts.ProcVisible != nil {
+		m.opts.ProcVisible.Store(tab == tabApps || tab == tabProcesses)
 	}
 }
 

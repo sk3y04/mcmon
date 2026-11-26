@@ -55,13 +55,13 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 	case "?":
 		m.showHelp = !m.showHelp
 	case "1", "2", "3", "4":
-		m.tab = int(key[0] - '1')
+		m.setTab(int(key[0] - '1'))
 		m.clampSelection()
 	case "tab":
-		m.tab = (m.tab + 1) % tabCount
+		m.setTab((m.tab + 1) % tabCount)
 		m.clampSelection()
 	case "shift+tab":
-		m.tab = (m.tab + tabCount - 1) % tabCount
+		m.setTab((m.tab + tabCount - 1) % tabCount)
 		m.clampSelection()
 	case "up", "k":
 		m.moveSelection(-1)

@@ -482,3 +482,68 @@ whatever the graph selects.
 The ultraviolet bump is the risky one (it is bubbletea's input layer); the golden
 tests, the model tests and a scripted pty run (tabs 2/3/4, quit) all pass with it,
 and key handling is unchanged.
+
+## CPU budget: measurement correction (branch `cpu-budget`)
+
+**The numbers in the earlier sections are wrong and are superseded.** The ad-hoc
+harness used to check "CPU use of the process itself < 5 % of one core" read
+`/proc/<pid>/stat` with
+
+    read -r _ _ _ _ _ _ _ _ _ _ _ _ _ U1 _ S1 _ < /proc/$PID/stat
+
+which puts `utime` (field 14) in `U1` and **`cutime` (field 16)** in `S1` —
+`stime` (field 15) was never read. `cutime` is 0 for a process that has not
+reaped children, so every reported figure counted user time only. On this host
+system time is ~60 % of mcmon's cost, so the real numbers are about 2.2× the
+published ones:
+
+| Claimed (user only) | Real (user + sys) |
+|---|---|
+| 12.20 % before the optimisation work | ~26 % |
+| 4.62 % / 4.50 % after it | ~10 % |
+| "4.50 % with all domains" (review passes 1-3) | 9.65 % measured correctly |
+
+`scripts/cpu-budget.sh` (and `make budget`) now does it properly, printing both
+halves so a field mix-up is visible at a glance:
+
+    performance-tab     4.58% of one core (user 0.27s + sys 0.28s over 12s)
+    3                  12.75% of one core (user 0.85s + sys 0.68s over 12s)
+
+**What was done about it.** Starting from 9.65 %, measured correctly:
+
+- The process table is sampled at full rate only while the Apps or Processes tab
+  is on screen; otherwise it refreshes every 5 s (Mission Center behaves the
+  same way — its process list refreshes while visible). Published through an
+  `atomic.Bool` from the TUI, so the collector stays a plain collector.
+- The DRM fdinfo sweep follows the same visibility flag: every tick when a tab
+  shows per-process GPU data, every fifth tick otherwise (it keeps the GPU
+  detail pane's top list warm either way).
+- Interface addresses: each `iface.Addrs()` is a full netlink dump, and the
+  collector was doing one per interface per refresh — with 51 interfaces that
+  was 60 % of the network domain. Addresses now refresh one shard per tick.
+- Disk identity (vendor, model, kind, capacity) is cached per device instead of
+  re-read every tick, and pruned when a device disappears.
+
+Result on this host (32 cores, ~950 PIDs, 1 s interval, `make budget`):
+
+| State | Before (real) | After (real) |
+|---|---|---|
+| Performance tab (default) | 9.65 % | **4.4-4.8 %** |
+| Processes tab open | 12.3 % | **12.8-13.1 %** |
+
+**The remaining gap, stated plainly:** with the Processes tab open, mcmon costs
+~13 % of one core, not < 5 %. The floor is the /proc walk itself: 950 PIDs ×
+(stat + status/2 + io/2) ≈ 2400 syscalls/s, which is ~5.4 % on this kernel
+before any TUI work, and the other domains (GPU 2.4 %, network 0.3 %, disk, CPU,
+memory) add the rest. Reaching < 5 % with the process list visible needs one of:
+one syscall per PID per tick (drop the hybrid PSS `status` read to every Nth
+tick — costs up to N seconds of memory/disk staleness), the aggregate
+`/proc/diskstats` + `/proc/net/dev` reads instead of sysfs, or a 2 s process
+interval. Each is a documented deviation, not a free win; none is implemented
+here.
+
+Regression tests: `main.TestProcessTableIdlesWhenHidden`,
+`TestAlwaysSampleWithoutVisibilityKeepsOldBehaviour` (the visibility gate),
+`tui.TestTabSwitchPublishesProcessVisibility` (the flag follows tabs),
+`network.TestAddressRefreshReplacesNotAppends` (now exercises the sharded
+refresh), `gpu.TestSweepEveryThinsTheWalk` (sweep cadence).

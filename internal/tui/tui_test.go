@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -616,5 +617,32 @@ func TestServiceFilterMatchesPID(t *testing.T) {
 	rows := m.serviceRows()
 	if len(rows) != 1 || !strings.Contains(rows[0].cells[0], "sshd.service") {
 		t.Fatalf("PID filter returned %d rows: %+v", len(rows), rows)
+	}
+}
+
+// TestTabSwitchPublishesProcessVisibility pins the hook main() uses to slow the
+// process collector down while no tab needs it.
+func TestTabSwitchPublishesProcessVisibility(t *testing.T) {
+	var visible atomic.Bool
+	m := newTestModel(t, 120, 40)
+	m.opts.ProcVisible = &visible
+	if m.tab != tabPerformance {
+		t.Fatalf("default tab = %d", m.tab)
+	}
+	m = press(t, m, "3")
+	if !visible.Load() {
+		t.Fatal("Processes tab did not mark the table visible")
+	}
+	m = press(t, m, "2")
+	if !visible.Load() {
+		t.Fatal("Apps tab did not mark the table visible")
+	}
+	m = press(t, m, "1")
+	if visible.Load() {
+		t.Fatal("Performance tab did not mark the table hidden")
+	}
+	m = press(t, m, "4")
+	if visible.Load() {
+		t.Fatal("Services tab did not mark the table hidden")
 	}
 }

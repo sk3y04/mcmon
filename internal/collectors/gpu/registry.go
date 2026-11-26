@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/example/mcmon/internal/aggregator"
@@ -31,6 +32,11 @@ type Registry struct {
 	statics    map[string]models.GPUStatic
 	owner      map[string]GPUCollector // device ID -> collector
 	active     []GPUCollector          // collectors whose Discover succeeded
+	// sweepEvery thins the fdinfo walk: 1 (default) sweeps every tick, N sweeps
+	// every Nth tick and carries the previous per-process map in between.
+	sweepEvery atomic.Int32
+	tick       uint64
+	lastProcs  map[string]map[uint32]models.GPUProcessUsage
 	// needsRediscover is set by Sample when a vendor reports a device that
 	// Discover has never seen (hot-plug).
 	needsRediscover bool
@@ -40,7 +46,18 @@ type Registry struct {
 // NewRegistry builds a registry. Order of collectors is irrelevant.
 func NewRegistry(sw FdinfoSweeper, cs ...GPUCollector) *Registry {
 	return &Registry{collectors: cs, sweeper: sw, tracker: drmfd.NewTracker(),
-		statics: map[string]models.GPUStatic{}, owner: map[string]GPUCollector{}}
+		statics: map[string]models.GPUStatic{}, owner: map[string]GPUCollector{},
+	}
+}
+
+// SetSweepEvery sets the fdinfo sweep cadence (--gpu-proc-every). Values below 1
+// mean every tick. On the ticks between sweeps the previous per-process map is
+// reused, so the process table keeps showing GPU use instead of blinking.
+func (r *Registry) SetSweepEvery(n int) {
+	if n < 1 {
+		n = 1
+	}
+	r.sweepEvery.Store(int32(n))
 }
 
 // Discover probes every collector. ErrVendorAbsent is not a warning, but a
@@ -121,7 +138,15 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 			}
 		}()
 	}
-	if r.sweeper != nil {
+	r.tick++
+	// The first tick always sweeps so the UI has attribution immediately; after
+	// that the walk honours the cadence.
+	every := int(r.sweepEvery.Load())
+	if every < 1 {
+		every = 1
+	}
+	sweepNow := r.sweeper != nil && (r.tick == 1 || every <= 1 || r.tick%uint64(every) == 0)
+	if sweepNow {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -140,6 +165,13 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 	for id := range dynamics {
 		if _, ok := r.statics[id]; !ok {
 			r.needsRediscover = true
+		}
+	}
+
+	if !sweepNow {
+		// Between sweeps: reuse the last attribution so the table stays stable.
+		for id, pm := range r.lastProcs {
+			procs[id] = pm
 		}
 	}
 
@@ -171,6 +203,9 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		procs[id][it.PID] = mergeUsage(procs[id][it.PID], u)
 	}
 	r.tracker.EndCycle()
+	if sweepNow {
+		r.lastProcs = procs
+	}
 
 	out := make([]models.GPUSnapshot, 0, len(r.statics))
 	for id, st := range r.statics {

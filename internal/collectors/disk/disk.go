@@ -28,6 +28,17 @@ type Collector struct {
 	prevAt            time.Time
 	primed            bool
 	warnings          []string
+	// static caches the identity of each device (vendor, model, kind,
+	// capacity). These never change for a live device, and re-reading them on
+	// every tick cost more than the counters themselves.
+	static map[string]diskStatic
+}
+
+// diskStatic is the per-device information that only changes on hot-plug.
+type diskStatic struct {
+	model    models.Opt[string]
+	kind     string
+	capacity models.Opt[uint64]
 }
 
 // New builds a disk collector.
@@ -39,7 +50,8 @@ func New(o Options) *Collector {
 	if sys == "" {
 		sys = "/sys"
 	}
-	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]blockStat{}}
+	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]blockStat{},
+		static: map[string]diskStatic{}}
 }
 
 func (*Collector) Name() string { return "disk" }
@@ -91,18 +103,12 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 
 		dev := filepath.Join(root, id)
 		d := models.DiskSnapshot{ID: id}
-		if v := fsutil.ReadString(filepath.Join(dev, "device/vendor")); v != "" {
-			d.Model = models.Some(strings.TrimSpace(v + " " + fsutil.ReadString(filepath.Join(dev, "device/model"))))
-		} else if m := fsutil.ReadString(filepath.Join(dev, "device/model")); m != "" {
-			d.Model = models.Some(strings.TrimSpace(m))
+		st, known := c.static[id]
+		if !known {
+			st = readDiskStatic(dev, id)
+			c.static[id] = st
 		}
-		if d.Model.OK && d.Model.V == "" {
-			d.Model = models.None[string]()
-		}
-		d.Kind = kindOf(dev, id)
-		if v, ok := fsutil.ReadUint(filepath.Join(dev, "size")); ok {
-			d.CapacityBytes = models.Some(v * 512)
-		}
+		d.Model, d.Kind, d.CapacityBytes = st.model, st.kind, st.capacity
 		if ms := mountsFor(id, mounts); len(ms) > 0 {
 			sort.Strings(ms)
 			d.Mounts = ms
@@ -125,9 +131,33 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 		d.WriteTotal = bs.writeSectors * 512
 		out = append(out, d)
 	}
+	// Drop identities of devices that disappeared.
+	for id := range c.static {
+		if _, ok := next[id]; !ok {
+			delete(c.static, id)
+		}
+	}
 	c.prev, c.prevAt, c.primed = next, now, true
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+// readDiskStatic reads the identity files of one device.
+func readDiskStatic(dev, id string) diskStatic {
+	var st diskStatic
+	if v := fsutil.ReadString(filepath.Join(dev, "device/vendor")); v != "" {
+		st.model = models.Some(strings.TrimSpace(v + " " + fsutil.ReadString(filepath.Join(dev, "device/model"))))
+	} else if m := fsutil.ReadString(filepath.Join(dev, "device/model")); m != "" {
+		st.model = models.Some(strings.TrimSpace(m))
+	}
+	if st.model.OK && st.model.V == "" {
+		st.model = models.None[string]()
+	}
+	st.kind = kindOf(dev, id)
+	if v, ok := fsutil.ReadUint(filepath.Join(dev, "size")); ok {
+		st.capacity = models.Some(v * 512)
+	}
+	return st
 }
 
 // busyPct clamps Δio_ticks (ms per second / 10 = percent) to 100.

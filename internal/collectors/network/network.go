@@ -17,6 +17,9 @@ import (
 	"github.com/example/mcmon/internal/fsutil"
 )
 
+// addrsShards is how many ticks a full address rotation takes.
+const addrsShards = 10
+
 // Options configures the collector.
 type Options struct {
 	ProcRoot string
@@ -29,6 +32,7 @@ type Collector struct {
 	prev              map[string]counters
 	addrs             map[string][]string
 	addrsAt           time.Time
+	addrsShard        int
 	kinds             map[string]string
 	speeds            map[string]models.Opt[uint64]
 	staticAt          time.Time
@@ -103,12 +107,14 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 	next := make(map[string]counters, len(ents))
 	out := make([]models.NetSnapshot, 0, len(ents))
 	live := c.sysRoot == "/sys" || c.addrsFn != nil
-	// Addresses change rarely (DHCP, VPN up/down); refreshing them every tick
-	// costs a netlink round-trip per interface.
-	refreshAddrs := live && (c.addrsAt.IsZero() || now.Sub(c.addrsAt) >= 10*time.Second)
+	// Each interface address lookup is a full netlink dump, so the 51-interface
+	// case cost more than every other collector together. One shard is refreshed
+	// per tick: everything is filled on the first tick and re-read every
+	// addrsShards seconds.
+	firstAddrs := live && c.addrsAt.IsZero()
 	// Interface kind (several stat calls) and link speed change rarely.
 	refreshStatic := c.staticAt.IsZero() || now.Sub(c.staticAt) >= 5*time.Second
-	for _, e := range ents {
+	for i, e := range ents {
 		if ctx.Err() != nil {
 			break
 		}
@@ -141,7 +147,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 			n.RxBps = float64(fsutil.SatSub(cur.rx, prev.rx)) / elapsed
 			n.TxBps = float64(fsutil.SatSub(cur.tx, prev.tx)) / elapsed
 		}
-		if live && refreshAddrs {
+		if live && (firstAddrs || i%addrsShards == c.addrsShard) {
 			// Replace, never append: the cache is rebuilt from scratch on every
 			// refresh, otherwise each pass doubles the address list.
 			c.addrs[name] = c.interfaceAddrs(name)
@@ -160,8 +166,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 			}
 		}
 	}
-	if refreshAddrs {
+	if live {
 		c.addrsAt = now
+		c.addrsShard = (c.addrsShard + 1) % addrsShards
 		// Drop addresses of interfaces that disappeared.
 		for name := range c.addrs {
 			if _, ok := next[name]; !ok {
