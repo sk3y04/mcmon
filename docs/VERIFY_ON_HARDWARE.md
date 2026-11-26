@@ -154,3 +154,29 @@ The tagged test binary needs the same preprocessing on `-fno-plt` toolchains:
 ```sh
 LD_PRELOAD=/usr/lib64/libnvidia-ml.so.1 go test -tags nvml ./internal/collectors/gpu/nvidia/
 ```
+
+## Phase 6 addendum — TUI checks on the Arc host
+
+The TUI is verified on this host (2 × Arc Pro B60 + RTX 3090): all four tabs
+render, `2/3/4` switch tabs, `j/k` move, `s` sorts, `/` filters and `q` restores
+the terminal. The remaining hardware-specific checks are:
+
+1. Performance tab, GPU rows: select each Arc card (`h`/`l`) and confirm the
+   detail pane shows clock/cur+max, package temperature (`temp2`), fan RPM,
+   power from the energy counter, and PCIe gen × lanes (4 × 8 on the B60s, not
+   1 × 1).
+2. Top-5 per-process GPU list under the GPU detail: run a render or transcode
+   workload and confirm the workload PID appears with a non-zero percentage.
+3. `mcmon --dump-json --only=gpu` after a hot-unplug
+   (`echo 1 > /sys/bus/pci/devices/0000:63:00.0/remove` as root): the device
+   must disappear without a panic; the TUI's GPU row disappears on the next
+   tick and the selection moves to a neighbour.
+4. Services tab on the Arc host: `enter` on a unit shows up to five journal
+   lines; `u/d/r/e/D` on a root-owned unit without a polkit agent must show
+   "needs polkit agent or root" in the footer, not hang.
+
+## Completion state
+
+`./mcmon --dump-json --interval=1s` prints one valid document with cpu, memory,
+disks, networks, gpus, processes, apps and services populated on this machine;
+`./mcmon` starts the Bubble Tea v2 TUI and exits cleanly on `q`.
