@@ -108,3 +108,9 @@ Spec references are to `docs/SPEC.md`.
 |---|---|---|
 | P9-1 | One `internal/fsutil` for the file/arithmetic helpers instead of per-package copies. | Six copies of `ReadUint` had already drifted (one lacked an overflow check, another accepted a sign). A single implementation with its own tests is cheaper than remembering six semantics. |
 | P9-2 | `cpu.Collector` takes a `readDir` field defaulting to `os.ReadDir`. | The "keep the previous census on a read error" branch was unreachable from a fixture root (the same failure breaks the earlier `/proc/stat` read); a one-field seam is cheaper than a package-level variable and lets the test prove the degradation. |
+
+## Dependency update
+
+| # | Decision | Reason |
+|---|---|---|
+| P10-1 | Upgraded every indirect module that `go list -m -u all` reported and that the build actually needs; left `bitset` and `x/exp` alone. | SPEC §2.1 asks for the newest release of what we depend on. `go mod why` says the main module does not need those two, so "upgrading" them would only add require directives for unused code. |

@@ -451,3 +451,34 @@ Gate: `gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -r
 Live: dump valid, TUI exits 0, 4.50 % of one core.
 
 Remaining from the review: `Build` owning the GPU fields by mutation (P7-4, deliberate).
+
+## Dependency update (branch `deps-update`)
+
+The spec's rule for §2.1 is "use the pinned versions unless `go list -m -u all`
+shows a newer release; upgrade, run the gate, keep it only if it passes". That
+check was never run before, so it is now.
+
+Direct requirements were already at their newest release — `bubbletea/v2 v2.2.0`,
+`lipgloss/v2 v2.1.1`, `NVIDIA/go-nvml v0.13.4-1`, `godbus/dbus/v5 v5.2.4`,
+`golang.org/x/sys v0.50.0` — so the pinned versions in §2.1 stand unchanged.
+
+Indirect modules that moved (all gate-verified, `go test -count=1 ./...` clean,
+TUI and dump re-checked live):
+
+| Module | From | To |
+|---|---|---|
+| `charmbracelet/ultraviolet` | v0.0.0-20261008173134-6b8d4baf91b4 | v0.0.0-20261125122737-8ed499892fb4 |
+| `xo/terminfo` | v1.0.0 | v1.3.1 |
+| `golang.org/x/sync` | v0.22.0 | v0.25.0 |
+| `aymanbagabas/go-udiff` | v0.4.1 | v0.4.2 |
+| `go.yaml.in/yaml/v3` | v3.0.5 | v3.0.6 |
+
+`go list -m -u all` still reports `bits-and-blooms/bitset` and `golang.org/x/exp`
+as upgradable, but `go mod why` answers "main module does not need module" for
+both: they exist only in the module graph of dependencies. Upgrading them would
+mean adding require directives for code mcmon never compiles, so they are left to
+whatever the graph selects.
+
+The ultraviolet bump is the risky one (it is bubbletea's input layer); the golden
+tests, the model tests and a scripted pty run (tabs 2/3/4, quit) all pass with it,
+and key handling is unchanged.
