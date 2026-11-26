@@ -11,10 +11,15 @@ import (
 // Feed adapts a Registry to the collectors.Collector contract so the GPU domain
 // can run on its own goroutine like every other domain.
 type Feed struct {
-	reg        *Registry
-	discovered bool
-	name       string
+	reg  *Registry
+	name string
+	last time.Time
 }
+
+// rediscoverInterval bounds how often the vendor set is re-enumerated when
+// nothing looks wrong. A hot-plugged device is caught sooner by
+// Registry.NeedsRediscover.
+const rediscoverInterval = 30 * time.Second
 
 // NewCollector wraps r. Call it once in cmd/mcmon.
 func NewCollector(r *Registry) *Feed { return &Feed{reg: r, name: "gpu"} }
@@ -23,11 +28,12 @@ func NewCollector(r *Registry) *Feed { return &Feed{reg: r, name: "gpu"} }
 func (f *Feed) Name() string { return f.name }
 
 // Collect performs discovery on the first call (so construction never blocks on
-// sysfs or NVML) and then samples every tick.
+// sysfs or NVML), re-discovers every rediscoverInterval, and immediately after
+// a sample reports a device the registry has never seen.
 func (f *Feed) Collect(ctx context.Context, now time.Time) ([]models.GPUSnapshot, error) {
-	if !f.discovered {
+	if f.last.IsZero() || now.Sub(f.last) >= rediscoverInterval || f.reg.NeedsRediscover() {
 		f.reg.Discover(ctx)
-		f.discovered = true
+		f.last = now
 	}
 	return f.reg.Sample(ctx, now), nil
 }

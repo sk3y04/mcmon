@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"time"
@@ -323,6 +324,11 @@ func readTrim(path string) string {
 
 // runTUI starts the interactive interface with one goroutine per domain.
 func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
+	// The collectors outlive tea.Program: they are cancelled here so that the
+	// NVML/DRM teardown in Registry.Close cannot race an in-flight sample.
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
 	f := tui.Feeds{}
 	if domains.has("cpu") {
 		f.CPU = make(chan collectors.Update[models.CPUSnapshot], 1)
@@ -351,9 +357,8 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	store := &gpuStore{feed: src.gpu}
 	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher, apps: domains.has("apps")}
 
-	start := func(fn func()) {
-		go fn()
-	}
+	group := &feedGroup{}
+	start := group.start
 	if f.CPU != nil {
 		start(func() { collectors.Run[models.CPUSnapshot](ctx, src.cpu, o.interval, f.CPU) })
 	}
@@ -398,16 +403,48 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 
 	model := tui.New(tui.Options{Feeds: f, Actions: actions,
 		Hostname: readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")), Interval: o.interval})
-	if _, err := tea.NewProgram(model, tea.WithContext(ctx)).Run(); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(1)
-	}
-	// Give the collectors a moment to observe cancellation, then close NVML.
-	select {
-	case <-ctx.Done():
-	case <-time.After(2 * time.Second):
+	_, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
+
+	// Stop the collectors and WAIT for them before tearing down the device
+	// handles: closing NVML under a running sample is undefined behaviour.
+	cancel()
+	if !group.wait(5 * time.Second) {
+		fmt.Fprintln(os.Stderr, "mcmon: collectors did not stop within 5s")
 	}
 	src.gpu.Registry().Close()
+
+	if runErr != nil {
+		fmt.Fprintln(os.Stderr, runErr)
+		os.Exit(1)
+	}
+}
+
+// feedGroup tracks the per-domain goroutines so teardown can wait for them.
+type feedGroup struct {
+	wg sync.WaitGroup
+}
+
+func (g *feedGroup) start(fn func()) {
+	g.wg.Add(1)
+	go func() {
+		defer g.wg.Done()
+		fn()
+	}()
+}
+
+// wait blocks until every runner has returned, or the timeout expires.
+func (g *feedGroup) wait(timeout time.Duration) bool {
+	done := make(chan struct{})
+	go func() {
+		g.wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(timeout):
+		return false
+	}
 }
 
 // gpuStore publishes the newest GPU snapshot for the process table.

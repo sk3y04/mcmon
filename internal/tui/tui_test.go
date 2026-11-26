@@ -123,7 +123,7 @@ func newTestModel(t *testing.T, w, h int) Model {
 	m.table, m.svcs = table, svcs
 	m.uptime = cpu.UptimeSeconds
 	for i := 0; i < 30; i++ {
-		m.pushRings()
+		m.pushRings("cpu", "mem", "disk", "net", "gpu")
 	}
 	m.clampSelection()
 	return m
@@ -395,5 +395,143 @@ func TestMergedProcessStats(t *testing.T) {
 	merged := m.UsageFor(p)
 	if merged.CPUPct != 5.0 || merged.MemoryBytes != 350<<20 {
 		t.Fatalf("merged usage = %+v", merged)
+	}
+}
+
+// TestAppsSigkillSendsSigkill is the regression test for `X` on the Apps tab
+// sending SIGTERM: the confirmation must encode the requested signal.
+func TestAppsSigkillSendsSigkill(t *testing.T) {
+	var got []string
+	m := newTestModel(t, 120, 40)
+	m.opts.Actions.Kill = func(pid uint32, sig string) error {
+		got = append(got, fmt.Sprintf("%d:%s", pid, sig))
+		return nil
+	}
+	m = press(t, m, "2") // Apps tab
+	if len(got) != 0 {
+		t.Fatalf("kill happened without confirmation: %v", got)
+	}
+	m = press(t, m, "X")
+	if m.confirm == nil {
+		t.Fatal("X did not ask for confirmation")
+	}
+	if !strings.Contains(m.confirm.question, "SIGKILL") {
+		t.Fatalf("question does not mention SIGKILL: %q", m.confirm.question)
+	}
+	next, cmd := m.handleKeyString("y")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("confirmed SIGKILL produced no command")
+	}
+	cmd()
+	if len(got) != 1 || !strings.HasSuffix(got[0], ":KILL") {
+		t.Fatalf("expected one SIGKILL, got %v", got)
+	}
+}
+
+// TestAppsSigtermSendsSigterm keeps the TERM path honest.
+func TestAppsSigtermSendsSigterm(t *testing.T) {
+	var got []string
+	m := newTestModel(t, 120, 40)
+	m.opts.Actions.Kill = func(pid uint32, sig string) error {
+		got = append(got, sig)
+		return nil
+	}
+	m = press(t, m, "2")
+	m = press(t, m, "x")
+	next, cmd := m.handleKeyString("y")
+	_ = next.(Model)
+	if cmd == nil {
+		t.Fatal("confirmed SIGTERM produced no command")
+	}
+	cmd()
+	if len(got) != 1 || got[0] != "TERM" {
+		t.Fatalf("expected SIGTERM, got %v", got)
+	}
+}
+
+// TestMissingKillActionDoesNotPanic covers a partially wired Actions struct:
+// pressing x with no Kill callback must report, not call a nil func in a Cmd.
+func TestMissingKillActionDoesNotPanic(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.opts.Actions.Kill = nil
+	m.opts.Actions.Service = func(models.Service, string) error { return nil }
+	m = press(t, m, "3") // Processes
+	m = press(t, m, "x")
+	next, cmd := m.handleKeyString("y")
+	m = next.(Model)
+	if cmd != nil {
+		// Running the command would have dereferenced the nil callback.
+		t.Fatal("nil Kill callback produced a command")
+	}
+	if !strings.Contains(m.status, "actions unavailable") {
+		t.Fatalf("status = %q, want an 'actions unavailable' message", m.status)
+	}
+}
+
+// TestRingCadencePerDomain is the regression test for pushRings running on
+// every domain message: a CPU sample must not advance disk or GPU rings.
+func TestRingCadencePerDomain(t *testing.T) {
+	cpu, mem, disks, nets, gpus, table, _ := synthetic()
+	m := New(Options{Hostname: hostname, Interval: time.Second})
+	m.width, m.height = 120, 40
+	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = cpu, mem, disks, nets, gpus, table
+
+	for i := 0; i < 3; i++ {
+		next, _ := m.Update(CPUMsg{Snap: cpu})
+		m = next.(Model)
+	}
+	if got := len(m.rings["cpu"].Values()); got != 3 {
+		t.Fatalf("cpu ring has %d samples after 3 CPU messages, want 3", got)
+	}
+	if r := m.rings["disk:nvme0n1"]; r != nil && len(r.Values()) != 0 {
+		t.Fatalf("disk ring advanced on CPU messages: %d samples", len(r.Values()))
+	}
+	next, _ := m.Update(DiskMsg{Snap: disks})
+	m = next.(Model)
+	if got := len(m.rings["disk:nvme0n1"].Values()); got != 1 {
+		t.Fatalf("disk ring has %d samples after 1 disk message, want 1", got)
+	}
+	if got := len(m.rings["disk:nvme0n1:read"].Values()); got != 1 {
+		t.Fatalf("disk read series ring has %d samples, want 1", got)
+	}
+}
+
+// TestDetailGraphsPresent checks the graphs the spec requires in the detail
+// panes: disk read/write and GPU VRAM/GTT, not only the headline series.
+func TestDetailGraphsPresent(t *testing.T) {
+	cpu, mem, disks, nets, gpus, table, _ := synthetic()
+	m := New(Options{Hostname: hostname, Interval: time.Second})
+	m.width, m.height = 120, 40
+	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = cpu, mem, disks, nets, gpus, table
+	for i := 0; i < 3; i++ {
+		m.pushRings("disk", "net", "gpu")
+	}
+
+	hasSpark := func(lines []string, label string) bool {
+		for _, l := range lines {
+			if !strings.Contains(l, label) {
+				continue
+			}
+			rest := l[strings.Index(l, label)+len(label):]
+			return strings.ContainsAny(rest, "▁▂▃▄▅▆▇█")
+		}
+		return false
+	}
+	disk := m.diskDetail(60, "nvme0n1")
+	for _, label := range []string{"read graph", "write graph"} {
+		if !hasSpark(disk, label) {
+			t.Fatalf("disk detail has no %q sparkline:\n%s", label, strings.Join(disk, "\n"))
+		}
+	}
+	net := m.netDetail(60, "eth0")
+	for _, label := range []string{"rx graph", "tx graph"} {
+		if !hasSpark(net, label) {
+			t.Fatalf("network detail has no %q sparkline", label)
+		}
+	}
+	gpu := m.gpuDetail(60, "0000:01:00.0")
+	if !hasSpark(gpu, "vram graph") {
+		t.Fatalf("GPU detail has no VRAM graph:\n%s", strings.Join(gpu, "\n"))
 	}
 }

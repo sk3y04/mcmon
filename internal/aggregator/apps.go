@@ -60,13 +60,22 @@ func PrimaryPIDs(procs map[uint32]*models.Process, pids []uint32) []uint32 {
 
 // AppStats computes primary PIDs and the de-duplicated merged usage of an app.
 func AppStats(procs map[uint32]*models.Process, pids []uint32) (primary []uint32, usage models.UsageStats) {
+	primary, usage, _ = AppStatsWithNaive(procs, pids)
+	return primary, usage
+}
+
+// AppStatsWithNaive additionally returns the usage a naive implementation (a
+// fresh visited set per primary) would produce, so callers can report whether
+// de-duplication changed a total without recomputing everything.
+func AppStatsWithNaive(procs map[uint32]*models.Process, pids []uint32) (primary []uint32, usage, naive models.UsageStats) {
 	pids = uniqSorted(pids)
 	primary = PrimaryPIDs(procs, pids)
 	visited := map[uint32]bool{}
 	for _, p := range primary {
 		usage.Merge(MergedUsage(procs, p, visited))
+		naive.Merge(MergedUsage(procs, p, map[uint32]bool{}))
 	}
-	return primary, usage
+	return primary, usage, naive
 }
 
 func uniqSorted(in []uint32) []uint32 {

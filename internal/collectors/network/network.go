@@ -30,9 +30,12 @@ type Collector struct {
 	kinds             map[string]string
 	speeds            map[string]models.Opt[uint64]
 	staticAt          time.Time
-	prevAt            time.Time
-	primed            bool
-	warnings          []string
+	// addrsFn overrides the netlink address lookup. Tests set it so the
+	// 10 s refresh path can be exercised against a fixture root.
+	addrsFn  func(name string) []string
+	prevAt   time.Time
+	primed   bool
+	warnings []string
 }
 
 // New builds a network collector.
@@ -50,6 +53,27 @@ func New(o Options) *Collector {
 }
 
 func (*Collector) Name() string { return "network" }
+
+// interfaceAddrs returns the sorted addresses of one interface.
+func (c *Collector) interfaceAddrs(name string) []string {
+	if c.addrsFn != nil {
+		return c.addrsFn(name)
+	}
+	iface, err := net.InterfaceByName(name)
+	if err != nil {
+		return nil
+	}
+	addrs, err := iface.Addrs()
+	if err != nil {
+		return nil
+	}
+	out := make([]string, 0, len(addrs))
+	for _, a := range addrs {
+		out = append(out, a.String())
+	}
+	sort.Strings(out)
+	return out
+}
 
 // TakeWarnings implements collectors.Warner.
 func (c *Collector) TakeWarnings() []string {
@@ -76,7 +100,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 	}
 	next := make(map[string]counters, len(ents))
 	out := make([]models.NetSnapshot, 0, len(ents))
-	live := c.sysRoot == "/sys"
+	live := c.sysRoot == "/sys" || c.addrsFn != nil
 	// Addresses change rarely (DHCP, VPN up/down); refreshing them every tick
 	// costs a netlink round-trip per interface.
 	refreshAddrs := live && (c.addrsAt.IsZero() || now.Sub(c.addrsAt) >= 10*time.Second)
@@ -116,14 +140,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 			n.TxBps = float64(satSub(cur.tx, prev.tx)) / elapsed
 		}
 		if live && refreshAddrs {
-			if iface, err := net.InterfaceByName(name); err == nil {
-				if addrs, err := iface.Addrs(); err == nil {
-					for _, a := range addrs {
-						c.addrs[name] = append(c.addrs[name], a.String())
-					}
-					sort.Strings(c.addrs[name])
-				}
-			}
+			// Replace, never append: the cache is rebuilt from scratch on every
+			// refresh, otherwise each pass doubles the address list.
+			c.addrs[name] = c.interfaceAddrs(name)
 		}
 		if a := c.addrs[name]; len(a) > 0 {
 			n.Addrs = append(n.Addrs, a...)

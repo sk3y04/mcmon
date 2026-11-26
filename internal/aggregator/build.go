@@ -18,10 +18,14 @@ import (
 func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *appmatch.Matcher, now time.Time) (table models.ProcessTable, dedupe bool) {
 	// 1. GPU merge: a straight sum across all vendors and devices, no clamp
 	// (spec 1.10). Encode/decode stay in the per-GPU process list only.
+	//
+	// The GPU fields are OWNED by Build and recomputed from zero on every call:
+	// without the reset, building twice from the same process map doubles them.
 	for _, p := range procs {
 		if p == nil {
 			continue
 		}
+		p.Usage.GPUPct, p.Usage.GPUMemBytes = 0, 0
 		for i := range gpus {
 			u, ok := gpus[i].Procs[p.PID]
 			if !ok {
@@ -40,11 +44,13 @@ func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *ap
 	// 2. App matching.
 	matched := apps.Match(procs)
 
-	// 3. Per-app primary PIDs and merged usage.
+	// 3. Per-app primary PIDs and merged usage. The naive total comes from the
+	// same pass, so the dedupe flag costs nothing extra.
 	for i := range matched {
 		a := &matched[i]
-		a.Primary, a.Usage = AppStats(procs, a.PIDs)
-		if dedupeTotalChanged(procs, a.PIDs) {
+		var naive models.UsageStats
+		a.Primary, a.Usage, naive = AppStatsWithNaive(procs, a.PIDs)
+		if !sameUsage(naive, a.Usage) {
 			dedupe = true
 		}
 	}
@@ -52,23 +58,8 @@ func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *ap
 	return table, dedupe
 }
 
-// dedupeTotalChanged compares the naively summed usage (a fresh visited set per
-// primary) with the de-duplicated result.
-func dedupeTotalChanged(procs map[uint32]*models.Process, pids []uint32) bool {
-	primary := PrimaryPIDs(procs, uniqSortedCopy(pids))
-	var naive models.UsageStats
-	for _, p := range primary {
-		naive.Merge(MergedUsage(procs, p, map[uint32]bool{}))
-	}
-	_, dedup := AppStats(procs, pids)
-	if naive.MemoryBytes != dedup.MemoryBytes || naive.GPUMemBytes != dedup.GPUMemBytes ||
-		math.Abs(naive.CPUPct-dedup.CPUPct) > 1e-9 || math.Abs(naive.GPUPct-dedup.GPUPct) > 1e-9 {
-		return true
-	}
-	return false
-}
-
-func uniqSortedCopy(in []uint32) []uint32 {
-	out := append([]uint32(nil), in...)
-	return uniqSorted(out)
+// sameUsage compares the totals that matter for the dedupe flag.
+func sameUsage(a, b models.UsageStats) bool {
+	return a.MemoryBytes == b.MemoryBytes && a.GPUMemBytes == b.GPUMemBytes &&
+		math.Abs(a.CPUPct-b.CPUPct) <= 1e-9 && math.Abs(a.GPUPct-b.GPUPct) <= 1e-9
 }
