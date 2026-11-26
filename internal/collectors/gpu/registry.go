@@ -40,14 +40,22 @@ func NewRegistry(sw FdinfoSweeper, cs ...GPUCollector) *Registry {
 		statics: map[string]models.GPUStatic{}, owner: map[string]GPUCollector{}}
 }
 
-// Discover probes every collector. ErrVendorAbsent is not a warning.
+// Discover probes every collector. ErrVendorAbsent is not a warning, but a
+// collector may explain an absence that the user can act on (for example an
+// NVIDIA driver present while the binary was built without NVML support).
 func (r *Registry) Discover(ctx context.Context) {
 	for _, c := range r.collectors {
 		devs, err := c.Discover(ctx)
 		if err != nil {
-			if !errors.Is(err, ErrVendorAbsent) {
-				r.Warnings = append(r.Warnings, string(c.Vendor())+": "+err.Error())
+			if errors.Is(err, ErrVendorAbsent) {
+				if a, ok := c.(interface{ AbsentReason() string }); ok {
+					if reason := a.AbsentReason(); reason != "" {
+						r.Warnings = append(r.Warnings, string(c.Vendor())+": "+reason)
+					}
+				}
+				continue
 			}
+			r.Warnings = append(r.Warnings, string(c.Vendor())+": "+err.Error())
 			continue
 		}
 		if len(devs) == 0 {

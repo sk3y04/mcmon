@@ -1,0 +1,279 @@
+// Package sysfsutil holds the shared sysfs helpers used by the AMD and Intel
+// GPU collectors: DRM card enumeration, hwmon lookup, PCIe link decoding and
+// pci.ids name lookup.
+package sysfsutil
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strconv"
+	"strings"
+
+	"github.com/example/mcmon/internal/models"
+)
+
+// DRMDevice is one /sys/class/drm/cardN entry.
+type DRMDevice struct {
+	CardPath   string // <SysRoot>/class/drm/cardN
+	CardName   string // cardN
+	DeviceDir  string // <CardPath>/device (symlink target resolved)
+	PDev       string // PCI slot name, lower-case "0000:03:00.0"
+	VendorID   uint16
+	DeviceID   uint16
+	Driver     string // basename of readlink(device/driver)
+	RenderNode models.Opt[string]
+	Enable     bool
+}
+
+// EnumerateDRM lists card nodes. Connectors such as card0-DP-1 are skipped.
+func EnumerateDRM(sysRoot string) ([]DRMDevice, error) {
+	dir := filepath.Join(sysRoot, "class/drm")
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var out []DRMDevice
+	for _, e := range ents {
+		name := e.Name()
+		if !isCardName(name) {
+			continue
+		}
+		cardPath := filepath.Join(dir, name)
+		devDir := filepath.Join(cardPath, "device")
+		resolved, err := filepath.EvalSymlinks(devDir)
+		if err != nil {
+			resolved = devDir
+		}
+		d := DRMDevice{
+			CardPath:  cardPath,
+			CardName:  name,
+			DeviceDir: resolved,
+			Driver:    driverName(filepath.Join(devDir, "driver")),
+			PDev:      strings.ToLower(filepath.Base(resolved)),
+		}
+		// A hypervisor or a synthetic tree may not encode the slot in the path;
+		// PCI_SLOT_NAME in uevent is authoritative.
+		if slot := ueventValue(devDir, "PCI_SLOT_NAME"); slot != "" {
+			d.PDev = strings.ToLower(slot)
+		}
+		if vid, did, ok := pciIDs(devDir); ok {
+			d.VendorID, d.DeviceID = vid, did
+		}
+		d.Enable = true
+		if v := ReadString(filepath.Join(devDir, "enable")); v.OK && v.V == "0" {
+			d.Enable = false
+		}
+		if nodes, _ := filepath.Glob(filepath.Join(devDir, "drm/renderD*")); len(nodes) > 0 {
+			d.RenderNode = models.Some(filepath.Join("/dev/dri", filepath.Base(nodes[0])))
+		}
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CardName < out[j].CardName })
+	return out, nil
+}
+
+func isCardName(s string) bool {
+	if !strings.HasPrefix(s, "card") || len(s) == 4 {
+		return false
+	}
+	for _, c := range s[4:] {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func driverName(link string) string {
+	t, err := os.Readlink(link)
+	if err != nil {
+		return ""
+	}
+	return filepath.Base(t)
+}
+
+func ueventValue(dir, key string) string {
+	b, err := os.ReadFile(filepath.Join(dir, "uevent"))
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(b), "\n") {
+		if strings.HasPrefix(line, key+"=") {
+			return strings.TrimSpace(line[len(key)+1:])
+		}
+	}
+	return ""
+}
+
+// pciIDs reads vendor/device from the device files, falling back to uevent.
+func pciIDs(devDir string) (uint16, uint16, bool) {
+	if v := ReadString(filepath.Join(devDir, "vendor")); v.OK {
+		if d := ReadString(filepath.Join(devDir, "device")); d.OK {
+			vid, err1 := ParseHex16(v.V)
+			did, err2 := ParseHex16(d.V)
+			if err1 == nil && err2 == nil {
+				return vid, did, true
+			}
+		}
+	}
+	ue := ueventValue(devDir, "PCI_ID")
+	if i := strings.IndexByte(ue, ':'); i > 0 {
+		vid, err1 := ParseHex16(ue[:i])
+		did, err2 := ParseHex16(ue[i+1:])
+		if err1 == nil && err2 == nil {
+			return vid, did, true
+		}
+	}
+	return 0, 0, false
+}
+
+// ParseHex16 parses "0x1002" or "1002".
+func ParseHex16(s string) (uint16, error) {
+	s = strings.TrimSpace(s)
+	s = strings.TrimPrefix(strings.TrimPrefix(s, "0x"), "0X")
+	v, err := strconv.ParseUint(s, 16, 16)
+	if err != nil {
+		return 0, fmt.Errorf("hex %q: %w", s, err)
+	}
+	return uint16(v), nil
+}
+
+// PCIeLinkInfo holds the negotiated and maximum link parameters.
+type PCIeLinkInfo struct {
+	CurGen, CurWidth models.Opt[int]
+	MaxGen, MaxWidth models.Opt[int]
+}
+
+// PCIeLink computes the negotiated and maximum link over the pcieport
+// ancestors, which avoids reporting the GPU endpoint's stale link. Values are
+// the minimum along the path. An on-card switch that reports 1x gen1 is
+// skipped in favour of the first non-trivial link further up (spec 1.8), and
+// both maxima are discarded when they contradict the current values.
+func PCIeLink(sysRoot, pdev string) PCIeLinkInfo {
+	start := filepath.Join(sysRoot, "bus/pci/devices", pdev)
+	dir := start
+	if r, err := filepath.EvalSymlinks(start); err == nil {
+		dir = r
+	}
+	type link struct {
+		gen, width, maxGen, maxWidth int
+	}
+	var ports []link
+	collect := func(d string) {
+		var l link
+		if g := GenFromSpeed(ReadString(filepath.Join(d, "current_link_speed"))); g.OK {
+			l.gen = g.V
+		}
+		if w, ok := ReadInt(filepath.Join(d, "current_link_width")); ok && w > 0 {
+			l.width = int(w)
+		}
+		if g := GenFromSpeed(ReadString(filepath.Join(d, "max_link_speed"))); g.OK {
+			l.maxGen = g.V
+		}
+		if w, ok := ReadInt(filepath.Join(d, "max_link_width")); ok && w > 0 {
+			l.maxWidth = int(w)
+		}
+		ports = append(ports, l)
+	}
+	root := filepath.Clean(sysRoot)
+	for d := dir; strings.HasPrefix(d, root) && d != root; d = filepath.Dir(d) {
+		if d == dir {
+			continue // the endpoint itself is only a fallback
+		}
+		if driverName(filepath.Join(d, "driver")) == "pcieport" {
+			collect(d)
+		}
+	}
+	if len(ports) == 0 {
+		collect(dir) // no bridge known: use the endpoint's own files
+	}
+	nontrivial := make([]link, 0, len(ports))
+	for _, p := range ports {
+		if p.width > 1 || p.maxWidth > 1 {
+			nontrivial = append(nontrivial, p)
+		}
+	}
+	if len(nontrivial) > 0 {
+		ports = nontrivial
+	}
+	var curGen, curWidth, maxGen, maxWidth []int
+	for _, p := range ports {
+		if p.gen > 0 {
+			curGen = append(curGen, p.gen)
+		}
+		if p.width > 0 {
+			curWidth = append(curWidth, p.width)
+		}
+		if p.maxGen > 0 {
+			maxGen = append(maxGen, p.maxGen)
+		}
+		if p.maxWidth > 0 {
+			maxWidth = append(maxWidth, p.maxWidth)
+		}
+	}
+	var out PCIeLinkInfo
+	if v, ok := minOf(curGen); ok {
+		out.CurGen = models.Some(v)
+	}
+	if v, ok := minOf(curWidth); ok {
+		out.CurWidth = models.Some(v)
+	}
+	if v, ok := minOf(maxGen); ok {
+		out.MaxGen = models.Some(v)
+	}
+	if v, ok := minOf(maxWidth); ok {
+		out.MaxWidth = models.Some(v)
+	}
+	// Broken reporting on bridges: a maximum below the current value is
+	// meaningless, so drop both maxima rather than show a contradiction.
+	if (out.MaxGen.OK && out.CurGen.OK && out.MaxGen.V < out.CurGen.V) ||
+		(out.MaxWidth.OK && out.CurWidth.OK && out.MaxWidth.V < out.CurWidth.V) {
+		out.MaxGen, out.MaxWidth = models.None[int](), models.None[int]()
+	}
+	return out
+}
+
+func minOf(v []int) (int, bool) {
+	if len(v) == 0 {
+		return 0, false
+	}
+	m := v[0]
+	for _, x := range v[1:] {
+		if x < m {
+			m = x
+		}
+	}
+	return m, true
+}
+
+// GenFromSpeed decodes "8.0 GT/s PCIe" to a PCIe generation (1..6).
+func GenFromSpeed(s models.Opt[string]) models.Opt[int] {
+	if !s.OK {
+		return models.None[int]()
+	}
+	f := strings.Fields(s.V)
+	if len(f) == 0 {
+		return models.None[int]()
+	}
+	v, err := strconv.ParseFloat(strings.TrimSuffix(f[0], "GT/s"), 64)
+	if err != nil {
+		return models.None[int]()
+	}
+	switch {
+	case v >= 64:
+		return models.Some(6)
+	case v >= 32:
+		return models.Some(5)
+	case v >= 16:
+		return models.Some(4)
+	case v >= 8:
+		return models.Some(3)
+	case v >= 5:
+		return models.Some(2)
+	case v >= 2.5:
+		return models.Some(1)
+	}
+	return models.None[int]()
+}

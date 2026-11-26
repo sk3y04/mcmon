@@ -1,4 +1,4 @@
-//go:build cgo && !nonvml
+//go:build cgo && nvml && !nonvml
 
 package nvidia
 
