@@ -84,3 +84,62 @@ disks: nvme0n1, nvme1n1, saa..sdk listed; loop/ram/zram/dm/fd/md absent
 - Baseline gate on the untouched scaffold: `go vet ./...` clean,
   `go build ./...` ok (cgo warnings about deprecated NVML symbols only),
   `go test ./...` ok for all packages that have tests.
+## Phase 2 — unified GPU interface, AMD + Intel collectors, shared fdinfo engine
+
+**Built**
+
+- `internal/collectors/gpu/sysfsutil`: `EnumerateDRM` (regex `^card[0-9]+$`,
+  uevent `PCI_SLOT_NAME`, vendor/device, driver, render node, `enable`),
+  `FindHwmon` by `name`, `ReadString/ReadInt/ReadUint/ReadFloatScaled`,
+  `PCIGen`/`GenFromSpeed`, `PCIeLink` (min over `pcieport` ancestors, skips an
+  on-card 1x-gen1 switch, discards contradictory maxima), `HwmonTemp`
+  (edge → junction → unlabelled, never `mem`), `LookupName` from
+  `pci.ids` with an `<Vendor> GPU <id>` fallback.
+- `drmfd/sweep.go`: sharded `/proc/<pid>/fd` walk (min(4, GOMAXPROCS) workers,
+  `Readlink` before `stat`, DRM char major 226, 8 KiB buffer, EACCES verdict
+  cached per PID until it exits, idle-PID rescan every `--gpu-rescan-idle`
+  sweeps, one aggregated warning per sweep). `gpu.NewSweeper` adapts it.
+- `amd/amd.go`: amdgpu via sysfs/hwmon — busy %, VRAM/GTT, `pp_dpm_*` clocks
+  and maxima, edge/junction temperature, `power1_average`/`power1_input`,
+  `power1_cap`/`power1_cap_default`, PWM or fan-RPM percentage, `pcie_bw`,
+  integrated heuristic, `drmfd.MapAMD`.
+- `intel/{intel,xe,i915,hwmon}.go`: xe and i915 discovery (vendor 0x8086,
+  driver in {xe, i915}, `enable==1`), xe `tile0/gt0/freq0`, i915
+  `gt_cur_freq_mhz`/`gt_max_freq_mhz`/`mem_RP0_freq_mhz`, hwmon temperature
+  (xe `temp2` package, i915 `temp1`), fan RPM, power-limit fallback order,
+  64-bit energy counter with wrap/regression rebasing, memory through
+  `QueryXe`/`QueryI915` with the `vram_used_from_fdinfo` degradation,
+  `drmfd.MapXe`/`MapI915`.
+- `gpu/collector.go`: `gpu.Feed` adapts `Registry` to
+  `collectors.Collector[[]models.GPUSnapshot]`; `Registry.Bindings()`,
+  `Registry.TakeWarnings()`, and `AbsentReason()` so a driver present with a
+  stub build produces one actionable warning.
+- `cmd/mcmon`: registry wired with the shared sweeper + amd + intel + nvidia;
+  `gpu` and `bindings` added to `--dump-json`.
+
+**Gate**
+
+```
+gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
+go build -tags nonvml ./... -> ok ; go build -tags nvml ./... -> ok
+```
+
+**Live verification (this host: 2 × Arc Pro B60 xe + RTX 3090)**
+
+```
+--only=gpu            -> 2 devices, driver "xe", distinct PCI ids 43:00.0 / 63:00.0
+clock 1200/2400 MHz, temp 60-62 C, power ~39.6 W (energy counter), max 200 W,
+fan 883-988 RPM, vram_total 25669140480, vram_used 29863936 (ioctl, unprivileged),
+pcie 4 x 8 lanes, max 4 x 8 (on-card 1x-gen1 switch correctly skipped)
+ffmpeg h264_vaapi on renderD130: encoder_pct 31.4 on that device only,
+  its procs contain the ffmpeg PID (encode 31.4, 64 MB); the other card stays 0
+-tags nvml + LD_PRELOAD: 3 devices (nvidia 0000:01:00.0 + 2 xe)
+```
+
+**Deviations / notes**
+
+- NVML is opt-in (`-tags nvml`); see DECISIONS P2-1 for the toolchain reason and
+  the exact failure it avoids.
+- `--gpu-proc-every` is parsed but the sweep runs every tick (measured 10–20 ms
+  on ~900 PIDs); `--gpu-rescan-idle` is implemented.
+- AMD `encode_decode_shared` stays false pending Q7.

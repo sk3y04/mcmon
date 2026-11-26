@@ -18,6 +18,11 @@ import (
 	"github.com/example/mcmon/internal/collectors"
 	"github.com/example/mcmon/internal/collectors/cpu"
 	"github.com/example/mcmon/internal/collectors/disk"
+	"github.com/example/mcmon/internal/collectors/gpu"
+	"github.com/example/mcmon/internal/collectors/gpu/amd"
+	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/example/mcmon/internal/collectors/gpu/intel"
+	"github.com/example/mcmon/internal/collectors/gpu/nvidia"
 	"github.com/example/mcmon/internal/collectors/memory"
 	"github.com/example/mcmon/internal/collectors/network"
 	"github.com/example/mcmon/internal/models"
@@ -125,14 +130,24 @@ type sources struct {
 	memory  *memory.Collector
 	disk    *disk.Collector
 	network *network.Collector
+	gpu     *gpu.Feed
 }
 
 func newSources(o options) sources {
+	reg := gpu.NewRegistry(gpu.NewSweeper(drmfd.SweeperOptions{
+		ProcRoot:   o.procRoot,
+		RescanIdle: o.gpuIdle,
+	}),
+		amd.NewWithOptions(amd.Options{SysRoot: o.sysRoot}),
+		intel.NewWithOptions(intel.Options{SysRoot: o.sysRoot}),
+		nvidia.New(),
+	)
 	return sources{
 		cpu:     cpu.New(cpu.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		memory:  memory.New(memory.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		disk:    disk.New(disk.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		network: network.New(network.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
+		gpu:     gpu.NewCollector(reg),
 	}
 }
 
@@ -174,6 +189,10 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		_, _ = src.network.Collect(ctx, time.Now())
 		addWarnings("network", src.network.TakeWarnings())
 	}
+	if domains.has("gpu") {
+		_, _ = src.gpu.Collect(ctx, time.Now())
+		addWarnings("gpu", src.gpu.TakeWarnings())
+	}
 
 	time.Sleep(o.interval)
 
@@ -198,6 +217,15 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 			d.Networks = s
 		}
 		addWarnings("network", src.network.TakeWarnings())
+	}
+	if domains.has("gpu") {
+		if s, err := src.gpu.Collect(ctx, time.Now()); err == nil {
+			d.GPUs = s
+		}
+		addWarnings("gpu", src.gpu.TakeWarnings())
+		if b := src.gpu.Bindings(); len(b) > 0 {
+			d.Bindings = b
+		}
 	}
 	if len(warn) > 0 {
 		d.Warnings = warn
