@@ -1,6 +1,7 @@
 package cpu
 
 import (
+	"github.com/example/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -31,7 +32,7 @@ func readCaches(sysRoot string) cacheSizes {
 		for _, cpuDir := range cpus {
 			idxs, _ := filepath.Glob(filepath.Join(cpuDir, "cache/index*"))
 			for _, idx := range idxs {
-				level, okL := readUint(filepath.Join(idx, "level"))
+				level, okL := fsutil.ReadUint(filepath.Join(idx, "level"))
 				if !okL || level < 1 || level > 4 {
 					continue
 				}
@@ -128,7 +129,7 @@ func readTemp(sysRoot string) models.Opt[float64] {
 		}
 		switch name.V {
 		case "k10temp", "coretemp", "zenpower":
-			if v, ok := readUint(filepath.Join(d, "temp1_input")); ok && v > 0 {
+			if v, ok := fsutil.ReadUint(filepath.Join(d, "temp1_input")); ok && v > 0 {
 				return models.Some(float64(v) / 1000)
 			}
 		}

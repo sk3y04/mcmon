@@ -433,3 +433,21 @@ Still open, deliberately: the duplicated `satSub`/`readUint`/`readString` helper
 six packages (a shared `fsutil` is the fix, but it is a pure refactor and touches
 every collector), and `Build` owning the GPU fields by mutation rather than a copy
 (documented in P7-4; a copy would add ~1000 struct writes per tick for no gain).
+
+## Review fixes, third pass (branch `review-fixes-3`)
+
+The two items the second pass left open, plus one that fell through.
+
+| Item | Change |
+|---|---|
+| Duplicated helpers | `internal/fsutil` now holds `ReadString`, `ReadTrimmed`, `ReadUint`, `ReadInt`, `ReadFirstUint` and `SatSub`. Eleven packages use it; the local copies in disk, memory, network, process, cpu, amd and intel are gone. `ReadUint` parses with `strconv.ParseUint`, so an overflowing sysfs value is now *absent* instead of a silently wrapped number (the reason these copies drifted apart in the first place). |
+| Census error branch | `Collector.countProcs` is now reachable from a test: the collector takes a `readDir` field (default `os.ReadDir`). `TestProcCensusKeepsPreviousOnReadError` proves a failed listing keeps the previous census and warns, instead of publishing "0 processes". |
+| `parseUint32` range | `v > 1<<32` → `v >= 1<<32`: 2^32 used to pass the check and truncate to 0, i.e. a bogus PID became "no PID". `TestParseUint32Bounds` pins both sides of the boundary. |
+
+Tests added: `internal/fsutil` (6 functions, including overflow and whitespace-only
+files), `cpu.TestProcCensusKeepsPreviousOnReadError`, `service.TestParseUint32Bounds`.
+
+Gate: `gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok`.
+Live: dump valid, TUI exits 0, 4.50 % of one core.
+
+Remaining from the review: `Build` owning the GPU fields by mutation (P7-4, deliberate).

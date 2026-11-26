@@ -353,3 +353,20 @@ func mustCollect(t *testing.T, c *systemdCollector, now time.Time) []models.Serv
 	}
 	return svcs
 }
+
+// TestParseUint32Bounds pins the range check: 2^32 must be rejected, not
+// truncated to 0 (which would read as "no MainPID").
+func TestParseUint32Bounds(t *testing.T) {
+	if v, err := parseUint32("4294967295"); err != nil || v != 4294967295 {
+		t.Fatalf("max uint32 = %d,%v", v, err)
+	}
+	if _, err := parseUint32("4294967296"); err == nil {
+		t.Fatal("2^32 must be rejected")
+	}
+	if _, err := parseUint32(""); err == nil {
+		t.Fatal("empty is not a number")
+	}
+	if _, err := parseUint32("12a"); err == nil {
+		t.Fatal("trailing garbage must be rejected")
+	}
+}

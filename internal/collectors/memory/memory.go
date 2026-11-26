@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/example/mcmon/internal/fsutil"
 	"github.com/example/mcmon/internal/models"
 )
 
@@ -53,13 +54,6 @@ func (c *Collector) warn(format string, args ...any) {
 	c.warnings = append(c.warnings, fmt.Sprintf(format, args...))
 }
 
-func satSub(a, b uint64) uint64 {
-	if a >= b {
-		return a - b
-	}
-	return 0
-}
-
 func minU(a, b uint64) uint64 {
 	if a < b {
 		return a
@@ -95,9 +89,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.MemorySn
 		avail += arc.used
 	}
 
-	used := satSub(total, avail)
-	modified := minU(kv["Dirty"], satSub(total, used))
-	standby := satSub(satSub(satSub(total, free), used), modified)
+	used := fsutil.SatSub(total, avail)
+	modified := minU(kv["Dirty"], fsutil.SatSub(total, used))
+	standby := fsutil.SatSub(fsutil.SatSub(fsutil.SatSub(total, free), used), modified)
 
 	s.Total = total
 	s.Available = avail
@@ -109,7 +103,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.MemorySn
 	s.Cached = kv["Cached"]
 	s.Dirty = kv["Dirty"]
 	s.SwapTotal = kv["SwapTotal"]
-	s.SwapUsed = satSub(kv["SwapTotal"], kv["SwapFree"])
+	s.SwapUsed = fsutil.SatSub(kv["SwapTotal"], kv["SwapFree"])
 	s.Zswap = kv["Zswap"]
 	s.Zswapped = kv["Zswapped"]
 	s.HugePagesTotal = kv["HugePages_Total"]
@@ -221,5 +215,5 @@ func readARC(procRoot string) (arcInfo, bool) {
 	if !hasSize || !hasMin {
 		return arcInfo{}, false
 	}
-	return arcInfo{used: satSub(size, cmin)}, true
+	return arcInfo{used: fsutil.SatSub(size, cmin)}, true
 }

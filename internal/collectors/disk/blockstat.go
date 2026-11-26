@@ -67,10 +67,3 @@ func isIgnored(name string) bool {
 	}
 	return false
 }
-
-func satSub(a, b uint64) uint64 {
-	if a >= b {
-		return a - b
-	}
-	return 0
-}

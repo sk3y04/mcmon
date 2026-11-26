@@ -3,6 +3,7 @@ package process
 import (
 	"context"
 	"fmt"
+	"github.com/example/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -246,7 +247,7 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 			st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
 			if seen {
 				if dt := now.Sub(prev.at).Seconds(); dt > 0 {
-					st.diskBps = float64(satSub(io.readBytes, prev.readBytes)+satSub(io.writeBytes, prev.writeBytes)) / dt
+					st.diskBps = float64(fsutil.SatSub(io.readBytes, prev.readBytes)+fsutil.SatSub(io.writeBytes, prev.writeBytes)) / dt
 				}
 			}
 		} else if _, err := os.Stat(base + "/io"); err != nil && os.IsPermission(err) {
@@ -275,7 +276,7 @@ func (c *Collector) cpuPct(si statInfo, prev prevStat, elapsed float64) float64 
 	if elapsed <= 0 {
 		return 0
 	}
-	dJiffies := satSub(si.utime, prev.utime) + satSub(si.stime, prev.stime)
+	dJiffies := fsutil.SatSub(si.utime, prev.utime) + fsutil.SatSub(si.stime, prev.stime)
 	if dJiffies == 0 {
 		return 0
 	}
@@ -437,11 +438,4 @@ func (c *Collector) noteEACCESIO() {
 	c.mu.Lock()
 	c.eaccesIO++
 	c.mu.Unlock()
-}
-
-func satSub(a, b uint64) uint64 {
-	if a >= b {
-		return a - b
-	}
-	return 0
 }

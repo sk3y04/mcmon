@@ -291,3 +291,42 @@ func TestLiveCPU(t *testing.T) {
 	}
 	var _ models.Opt[float64] = s.FreqMHz
 }
+
+// TestProcCensusKeepsPreviousOnReadError is the regression test for a failed
+// /proc listing reporting "0 processes" instead of keeping the last census.
+func TestProcCensusKeepsPreviousOnReadError(t *testing.T) {
+	root := t.TempDir()
+	put(t, filepath.Join(root, "stat"), []byte("cpu  100 0 50 850 0 0 0 0 0 0\ncpu0 100 0 50 850 0 0 0 0 0 0\n"))
+	put(t, filepath.Join(root, "uptime"), []byte("1000.0 2000.0\n"))
+	for _, pid := range []string{"1", "42"} {
+		put(t, filepath.Join(root, pid, "task", pid), []byte(""))
+	}
+	sys := t.TempDir()
+	c := New(Options{ProcRoot: root, SysRoot: sys})
+	now := time.Unix(1000, 0)
+	s, err := c.Collect(context.Background(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Processes != 2 || s.Threads != 2 {
+		t.Fatalf("census = %d processes / %d threads, want 2/2", s.Processes, s.Threads)
+	}
+	c.readDir = func(string) ([]os.DirEntry, error) { return nil, os.ErrPermission }
+	s, err = c.Collect(context.Background(), now.Add(6*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Processes != 2 || s.Threads != 2 {
+		t.Fatalf("after a read error: %d processes / %d threads, want the previous 2/2", s.Processes, s.Threads)
+	}
+	warns := c.TakeWarnings()
+	found := false
+	for _, w := range warns {
+		if len(w) > 9 && w[:9] == "cpu: proc" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("expected a cpu: proc warning, got %v", warns)
+	}
+}

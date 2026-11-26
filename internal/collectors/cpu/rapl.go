@@ -1,6 +1,7 @@
 package cpu
 
 import (
+	"github.com/example/mcmon/internal/fsutil"
 	"path/filepath"
 	"strings"
 	"time"
@@ -32,11 +33,11 @@ func readRapl(sysRoot string) map[string]raplEntry {
 		if !name.OK || len(name.V) < 7 || name.V[:7] != "package" {
 			continue
 		}
-		e, ok := readUint(filepath.Join(d, "energy_uj"))
+		e, ok := fsutil.ReadUint(filepath.Join(d, "energy_uj"))
 		if !ok {
 			continue
 		}
-		m, _ := readUint(filepath.Join(d, "max_energy_range_uj"))
+		m, _ := fsutil.ReadUint(filepath.Join(d, "max_energy_range_uj"))
 		out[d] = raplEntry{energy: e, max: m, ok: true}
 	}
 	return out
