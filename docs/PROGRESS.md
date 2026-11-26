@@ -143,3 +143,63 @@ ffmpeg h264_vaapi on renderD130: encoder_pct 31.4 on that device only,
 - `--gpu-proc-every` is parsed but the sweep runs every tick (measured 10–20 ms
   on ~900 PIDs); `--gpu-rescan-idle` is implemented.
 - AMD `encode_decode_shared` stays false pending Q7.
+
+## Phase 3 — NVIDIA collector (NVML) behind a testable API
+
+**Built**
+
+- `nvidia/nvmlapi.go`: plain-Go `nvmlAPI`/`device` interfaces (`ret`, `deviceInfo`,
+  `procInfo`, `utilSample`, `clockKind`) so the whole collector logic compiles
+  and is testable without cgo or an NVIDIA driver.
+- `nvidia/collector.go`: discovery (init → count → handle → PCI id), device
+  sampling (utilisation, VRAM v2, encoder/decoder, temperature, power +
+  enforced limit, fan, four clocks, PCIe current/max, PCIe throughput), and
+  per-process attribution: graphics/compute/MPS union by PID with `Kind` OR-ed,
+  `UsedGpuMemory == ^uint64(0)` ⇒ `memory_bytes: null`, utilisation samples
+  accepted only when the PID is listed, timestamp advances, and SM/enc/dec ≤ 100,
+  MIG-enabled devices skip `GetProcessUtilization` but keep memory, UMA fallback
+  to `/proc/meminfo` + Σ per-process memory, one container warning from
+  `/proc/self/cgroup`.
+- `nvidia/real.go` (`cgo && nvml && !nonvml`): the go-nvml binding, including
+  the `[32]int8` bus-id buffer and the three-value `GetMigMode`.
+- `nvidia/stub.go` (`!cgo || !nvml || nonvml`): absent vendor plus the
+  actionable `AbsentReason` when `/sys/bus/pci/drivers/nvidia` exists.
+- `fake_test.go`: full Phase 3 test table with a fake API (init failures,
+  kind mapping, unavailable memory, sample validation, lastSeen advance, MIG,
+  bus-id normalisation, UMA, container warning, nil API).
+- `mixed_test.go`: registry with a fake NVIDIA device + 2 fake Arc cards —
+  3 devices, NVML per-PID % on the NVIDIA card, fdinfo % on the loaded Arc,
+  nothing attributed to the idle Arc.
+
+**Gate**
+
+```
+gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
+go build -tags nonvml ./... -> ok
+go build -tags nvml ./...    -> ok
+LD_PRELOAD=/usr/lib64/libnvidia-ml.so.1 go test -tags nvml ./internal/collectors/gpu/nvidia/ -> ok
+```
+
+**Live verification (RTX 3090, `-tags nvml` + LD_PRELOAD)**
+
+```
+mcmon --dump-json --only=gpu   nvidia 0000:01:00.0
+  util 22 %, vram 1826684928 / 25769803776, temp 40 C, power 36.016 W, fan 50 %,
+  clock 210 / max 2100 MHz, pcie 1x16 current, 4x16 max, 8 processes
+nvidia-smi --query-gpu=pci.bus_id,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,fan.speed,clocks.sm --format=csv,noheader,nounits
+  00000000:01:00.0, 22, 1743, 24576, 40, 36.02, 50, 210
+```
+
+Every field matches (`1743 MiB = 1826684928 B`), well inside the ±2 pp / ±1 %
+tolerance. Per-process rows carry `memory_bytes` and are marked valid; `gpu_pct`
+is `null` until the second sample after a process appears, as specified.
+
+**Deviations / notes**
+
+- `-tags nvml` remains opt-in (DECISIONS P2-1); the tagged *test* binary needs
+  the same `LD_PRELOAD` as the tagged binary on this toolchain.
+- Duplicate timestamps inside a single batch are dropped by tracking the running
+  maximum, which is stricter than "greater than the previous call" and keeps
+  per-PID percentages from being written twice in one cycle.
+- UMA `vram_used` uses the per-process sum from the previous tick (the registry
+  samples devices before processes); one tick of lag is documented in the code.
