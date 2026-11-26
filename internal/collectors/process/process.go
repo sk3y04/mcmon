@@ -27,12 +27,32 @@ type Options struct {
 	CPUScale string // "machine" (default) or "core"
 }
 
-// prevStat is the previous sample of one PID.
+// procStatic caches the process fields that only change when a PID is reused:
+// cmdline, exe and thread count. They are re-read when starttime changes.
+type procStatic struct {
+	startTicks uint64
+	cmd        []string
+	exe        string
+	tasks      uint32
+	pidStr     string
+}
+
+// prevStat is the previous sample of one PID. It keeps the previous memory and
+// disk values too, because those files are read on alternate ticks (see
+// memRotate) while the CPU counters are read every tick.
 type prevStat struct {
 	utime, stime          uint64
 	readBytes, writeBytes uint64
 	startTicks            uint64
+	at                    time.Time
+	mem, swap             uint64
+	diskBps               float64
 }
+
+// memRotate is the number of ticks over which /proc/<pid>/{status,io} are
+// re-read. Reading them every tick costs more than the rest of the collector on
+// a 1000-PID host; rates stay exact because every PID carries its own timestamp.
+const memRotate = 2
 
 // Collector samples every process once per call.
 type Collector struct {
@@ -41,9 +61,11 @@ type Collector struct {
 	cpuScale  string
 	pageSize  uint64
 	prev      map[uint32]prevStat
+	static    map[uint32]procStatic
 	prevAt    time.Time
 	primed    bool
 	share     mapsCache
+	tick      uint64
 	ncpu      int
 	warnings  []string
 	mu        sync.Mutex
@@ -71,10 +93,15 @@ func New(o Options) *Collector {
 	if scale != "core" {
 		scale = "machine"
 	}
+	proc = strings.TrimSuffix(proc, "/")
+	if proc == "" {
+		proc = "/"
+	}
 	return &Collector{
 		procRoot: proc, workers: w, cpuScale: scale,
 		pageSize: uint64(os.Getpagesize()),
 		prev:     map[uint32]prevStat{},
+		static:   map[uint32]procStatic{},
 	}
 }
 
@@ -99,11 +126,8 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 		return map[uint32]*models.Process{}, nil
 	}
 	c.ncpu = c.countCPUs()
-	elapsed := 0.0
-	if c.primed {
-		elapsed = now.Sub(c.prevAt).Seconds()
-	}
 	c.refreshMaps(ctx, now, pids)
+	c.tick++
 	c.shortPIDs, c.eaccesIO = 0, 0
 
 	workers := c.workers
@@ -122,7 +146,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 		wg.Add(1)
 		go func(w int, shard []uint32) {
 			defer wg.Done()
-			parts[w], next[w] = c.sampleShard(ctx, shard, now, elapsed)
+			parts[w], next[w] = c.sampleShard(ctx, shard, now)
 		}(w, pids[lo:hi])
 	}
 	wg.Wait()
@@ -138,6 +162,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 		}
 	}
 	c.attachChildren(out)
+	c.rebuildStatic(out)
 	c.prev, c.prevAt, c.primed = prev, now, true
 
 	if c.shortPIDs > 0 {
@@ -149,14 +174,14 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 	return out, nil
 }
 
-func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Time, elapsed float64) (map[uint32]*models.Process, map[uint32]prevStat) {
+func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Time) (map[uint32]*models.Process, map[uint32]prevStat) {
 	out := make(map[uint32]*models.Process, len(pids))
 	next := make(map[uint32]prevStat, len(pids))
 	for _, pid := range pids {
 		if ctx.Err() != nil {
 			return out, next
 		}
-		p, st, ok := c.samplePID(pid, now, elapsed)
+		p, st, ok := c.samplePID(pid, now)
 		if !ok {
 			c.noteVanished()
 			continue
@@ -168,9 +193,16 @@ func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Tim
 }
 
 // samplePID reads one process. ok is false when the PID exited mid-scan.
-func (c *Collector) samplePID(pid uint32, now time.Time, elapsed float64) (*models.Process, prevStat, bool) {
-	base := filepath.Join(c.procRoot, strconv.FormatUint(uint64(pid), 10))
-	b, err := os.ReadFile(filepath.Join(base, "stat"))
+func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevStat, bool) {
+	// Paths are built by concatenation: filepath.Join's Clean() shows up in the
+	// profile when it runs three times per PID per tick.
+	var base string
+	if cached, ok := c.static[pid]; ok {
+		base = c.procRoot + "/" + cached.pidStr
+	} else {
+		base = c.procRoot + "/" + strconv.FormatUint(uint64(pid), 10)
+	}
+	b, err := os.ReadFile(base + "/stat")
 	if err != nil {
 		return nil, prevStat{}, false
 	}
@@ -185,38 +217,54 @@ func (c *Collector) samplePID(pid uint32, now time.Time, elapsed float64) (*mode
 		State:      si.state,
 		StartTicks: si.starttime,
 	}
-	p.Cmd = readCmdline(base)
-	p.Exe = readExe(base)
-	p.TaskCount = c.taskCount(base)
+	if cached, ok := c.static[pid]; ok && cached.startTicks == si.starttime {
+		p.Cmd, p.Exe, p.TaskCount = cached.cmd, cached.exe, cached.tasks
+	} else {
+		p.Cmd = readCmdline(base)
+		p.Exe = readExe(base)
+		p.TaskCount = c.taskCount(base)
+	}
 
-	st := prevStat{utime: si.utime, stime: si.stime, startTicks: si.starttime}
+	st := prevStat{utime: si.utime, stime: si.stime, startTicks: si.starttime, at: now}
 	prev, seen := c.prev[pid]
 	if seen && prev.startTicks != si.starttime {
 		// PID reuse: forget the old counters so no corrupt delta is produced.
 		seen = false
 	}
 
-	stt := readStatus(base, c.pageSize)
-	share := c.share.share[pid]
-	if share < 1 {
-		share = 1
+	// status/io rotate: each PID is re-read every memRotate ticks.
+	if !seen || (pid+uint32(c.tick))%memRotate == 0 {
+		stt := readStatus(base, c.pageSize)
+		share := c.share.share[pid]
+		if share < 1 {
+			share = 1
+		}
+		st.mem = stt.rssAnon + stt.rssShmem + uint64(float64(stt.rssFile)/share)
+		st.swap = stt.vmSwap
+		io := readIO(base)
+		if io.ok {
+			st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
+			if seen {
+				if dt := now.Sub(prev.at).Seconds(); dt > 0 {
+					st.diskBps = float64(satSub(io.readBytes, prev.readBytes)+satSub(io.writeBytes, prev.writeBytes)) / dt
+				}
+			}
+		} else if _, err := os.Stat(base + "/io"); err != nil && os.IsPermission(err) {
+			c.noteEACCESIO()
+		}
+	} else {
+		st.mem, st.swap, st.diskBps = prev.mem, prev.swap, prev.diskBps
+		st.readBytes, st.writeBytes = prev.readBytes, prev.writeBytes
 	}
-	p.Usage.MemoryBytes = stt.rssAnon + stt.rssShmem + uint64(float64(stt.rssFile)/share)
-	p.Usage.SwapBytes = stt.vmSwap
+	p.Usage.MemoryBytes = st.mem
+	p.Usage.SwapBytes = st.swap
+	p.Usage.DiskBps = st.diskBps
 
-	io := readIO(base)
-	if io.ok {
-		st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
-	} else if _, err := os.Stat(filepath.Join(base, "io")); err != nil && os.IsPermission(err) {
-		c.noteEACCESIO()
-	}
-
-	if seen && elapsed > 0 {
-		cpu := c.cpuPct(si, prev, elapsed)
-		p.Usage.CPUPct = cpu
-		disk := float64(satSub(io.readBytes, prev.readBytes)+satSub(io.writeBytes, prev.writeBytes)) / elapsed
-		p.Usage.DiskBps = disk
-		p.Valid = true
+	if seen {
+		if dt := now.Sub(prev.at).Seconds(); dt > 0 {
+			p.Usage.CPUPct = c.cpuPct(si, prev, dt)
+			p.Valid = true
+		}
 	}
 	return p, st, true
 }
@@ -244,6 +292,16 @@ func (c *Collector) cpuPct(si statInfo, prev prevStat, elapsed float64) float64 
 		pct /= float64(c.ncpu)
 	}
 	return pct
+}
+
+// rebuildStatic keeps the static cache to the PIDs seen in this sample.
+func (c *Collector) rebuildStatic(procs map[uint32]*models.Process) {
+	next := make(map[uint32]procStatic, len(procs))
+	for pid, p := range procs {
+		next[pid] = procStatic{startTicks: p.StartTicks, cmd: p.Cmd, exe: p.Exe,
+			tasks: p.TaskCount, pidStr: strconv.FormatUint(uint64(pid), 10)}
+	}
+	c.static = next
 }
 
 func (c *Collector) attachChildren(procs map[uint32]*models.Process) {
@@ -305,7 +363,7 @@ func (c *Collector) countCPUs() int {
 }
 
 func readCmdline(base string) []string {
-	b, err := os.ReadFile(filepath.Join(base, "cmdline"))
+	b, err := os.ReadFile(base + "/cmdline")
 	if err != nil || len(b) == 0 {
 		return nil
 	}
@@ -323,7 +381,7 @@ func readCmdline(base string) []string {
 }
 
 func readExe(base string) string {
-	t, err := os.Readlink(filepath.Join(base, "exe"))
+	t, err := os.Readlink(base + "/exe")
 	if err != nil {
 		return ""
 	}
@@ -331,7 +389,7 @@ func readExe(base string) string {
 }
 
 func (c *Collector) taskCount(base string) uint32 {
-	ents, err := os.ReadDir(filepath.Join(base, "task"))
+	ents, err := os.ReadDir(base + "/task")
 	if err != nil {
 		return 1
 	}
@@ -349,11 +407,11 @@ func (c *Collector) taskCount(base string) uint32 {
 
 // readStatus falls back to statm when status is unreadable (spec 1.10).
 func readStatus(base string, pageSize uint64) statusInfo {
-	b, err := os.ReadFile(filepath.Join(base, "status"))
+	b, err := os.ReadFile(base + "/status")
 	if err == nil {
 		return parseStatus(b)
 	}
-	st, err := os.ReadFile(filepath.Join(base, "statm"))
+	st, err := os.ReadFile(base + "/statm")
 	if err != nil {
 		return statusInfo{}
 	}
@@ -361,7 +419,7 @@ func readStatus(base string, pageSize uint64) statusInfo {
 }
 
 func readIO(base string) ioInfo {
-	b, err := os.ReadFile(filepath.Join(base, "io"))
+	b, err := os.ReadFile(base + "/io")
 	if err != nil {
 		return ioInfo{}
 	}

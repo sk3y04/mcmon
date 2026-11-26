@@ -1,7 +1,13 @@
-// Package tui is the Bubble Tea v2 front-end. It never reads /proc or /sys.
+// Package tui is the Bubble Tea v2 front-end. It never reads /proc or /sys:
+// every value arrives as a collectors.Update on a channel created by main().
 package tui
 
 import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
@@ -14,14 +20,160 @@ import (
 type (
 	CPUMsg  collectors.Update[models.CPUSnapshot]
 	MemMsg  collectors.Update[models.MemorySnapshot]
+	DiskMsg collectors.Update[[]models.DiskSnapshot]
+	NetMsg  collectors.Update[[]models.NetSnapshot]
+	GPUMsg  collectors.Update[[]models.GPUSnapshot]
 	ProcMsg collectors.Update[models.ProcessTable]
+	SvcMsg  collectors.Update[[]models.Service]
 )
+
+// LogsMsg carries the journal tail of a service (fetched in a Cmd).
+type LogsMsg struct {
+	Name  string
+	Lines []string
+	Err   error
+}
+
+// ActionMsg reports the result of a signal or unit action.
+type ActionMsg struct {
+	Verb string
+	Name string
+	Err  error
+}
 
 // Feeds groups the channels created in main().
 type Feeds struct {
 	CPU  chan collectors.Update[models.CPUSnapshot]
 	Mem  chan collectors.Update[models.MemorySnapshot]
+	Disk chan collectors.Update[[]models.DiskSnapshot]
+	Net  chan collectors.Update[[]models.NetSnapshot]
+	GPU  chan collectors.Update[[]models.GPUSnapshot]
 	Proc chan collectors.Update[models.ProcessTable]
+	Svc  chan collectors.Update[[]models.Service]
+}
+
+// Actions are the side effects the TUI may request. They run inside Cmds, never
+// in Update/View.
+type Actions struct {
+	Kill    func(pid uint32, signal string) error
+	Service func(svc models.Service, action string) error
+	Logs    func(svc models.Service) ([]string, error)
+}
+
+// Options configures the root model.
+type Options struct {
+	Feeds    Feeds
+	Actions  Actions
+	Hostname string
+	Interval time.Duration
+}
+
+// Tab indexes.
+const (
+	tabPerformance = iota
+	tabApps
+	tabProcesses
+	tabServices
+	tabCount
+)
+
+var tabNames = [tabCount]string{"Performance", "Apps", "Processes", "Services"}
+
+// tabState is the per-tab selection/sort state.
+type tabState struct {
+	selKey   string
+	sortCol  int
+	reverse  bool
+	expanded map[string]bool
+	flat     bool // Processes: flat instead of tree
+	merged   bool // Processes: merged subtree stats
+}
+
+// confirmation is a pending y/n question.
+type confirmation struct {
+	question string
+	action   string
+	name     string
+	pid      uint32
+	svc      models.Service
+}
+
+// Model is the root model.
+type Model struct {
+	opts   Options
+	width  int
+	height int
+	tab    int
+	pal    palette
+
+	cpu    models.CPUSnapshot
+	mem    models.MemorySnapshot
+	disks  []models.DiskSnapshot
+	nets   []models.NetSnapshot
+	gpus   []models.GPUSnapshot
+	table  models.ProcessTable
+	svcs   []models.Service
+	warns  []string
+	uptime uint64
+
+	devSel int
+	rings  map[string]*Ring
+
+	apps  tabState
+	procs tabState
+	svc   tabState
+
+	filtering bool
+	filter    string
+	showHelp  bool
+	confirm   *confirmation
+	drawer    *drawerState
+	status    string
+}
+
+type drawerState struct {
+	name  string
+	lines []string
+	err   error
+}
+
+// New builds the root model.
+func New(o Options) Model {
+	return Model{
+		opts:  o,
+		pal:   newPalette(),
+		rings: map[string]*Ring{},
+		apps:  tabState{expanded: map[string]bool{}},
+		procs: tabState{expanded: map[string]bool{}},
+		svc:   tabState{expanded: map[string]bool{}},
+	}
+}
+
+// Init arms one waiter per feed.
+func (m Model) Init() tea.Cmd {
+	var cmds []tea.Cmd
+	if c := m.rearmCPU(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmMem(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmDisk(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmNet(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmGPU(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmProc(); c != nil {
+		cmds = append(cmds, c)
+	}
+	if c := m.rearmSvc(); c != nil {
+		cmds = append(cmds, c)
+	}
+	return tea.Batch(cmds...)
 }
 
 // wait returns a Cmd that blocks (in Bubble Tea's own goroutine) until the next
@@ -30,23 +182,56 @@ func wait[T any, M tea.Msg](ch <-chan collectors.Update[T], conv func(collectors
 	return func() tea.Msg { return conv(<-ch) }
 }
 
-// Model is the root model.
-type Model struct {
-	feeds  Feeds
-	cpu    models.CPUSnapshot
-	width  int
-	height int
-	tab    int
+func (m Model) rearmCPU() tea.Cmd {
+	if m.opts.Feeds.CPU == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.CPU, func(u collectors.Update[models.CPUSnapshot]) tea.Msg { return CPUMsg(u) })
+}
+func (m Model) rearmMem() tea.Cmd {
+	if m.opts.Feeds.Mem == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.Mem, func(u collectors.Update[models.MemorySnapshot]) tea.Msg { return MemMsg(u) })
+}
+func (m Model) rearmDisk() tea.Cmd {
+	if m.opts.Feeds.Disk == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.Disk, func(u collectors.Update[[]models.DiskSnapshot]) tea.Msg { return DiskMsg(u) })
+}
+func (m Model) rearmNet() tea.Cmd {
+	if m.opts.Feeds.Net == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.Net, func(u collectors.Update[[]models.NetSnapshot]) tea.Msg { return NetMsg(u) })
+}
+func (m Model) rearmGPU() tea.Cmd {
+	if m.opts.Feeds.GPU == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.GPU, func(u collectors.Update[[]models.GPUSnapshot]) tea.Msg { return GPUMsg(u) })
+}
+func (m Model) rearmProc() tea.Cmd {
+	if m.opts.Feeds.Proc == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.Proc, func(u collectors.Update[models.ProcessTable]) tea.Msg { return ProcMsg(u) })
+}
+func (m Model) rearmSvc() tea.Cmd {
+	if m.opts.Feeds.Svc == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.Svc, func(u collectors.Update[[]models.Service]) tea.Msg { return SvcMsg(u) })
 }
 
-// New builds the root model.
-func New(f Feeds) Model { return Model{feeds: f} }
-
-// Init arms one waiter per feed.
-func (m Model) Init() tea.Cmd {
-	return tea.Batch(
-		wait(m.feeds.CPU, func(u collectors.Update[models.CPUSnapshot]) tea.Msg { return CPUMsg(u) }),
-	)
+func (m *Model) addWarnings(domain string, w []string) {
+	for _, s := range w {
+		m.warns = append(m.warns, domain+": "+s)
+	}
+	if len(m.warns) > 6 {
+		m.warns = m.warns[len(m.warns)-6:]
+	}
 }
 
 // Update handles input and data.
@@ -54,25 +239,347 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		return m, nil
 	case tea.KeyPressMsg:
-		switch msg.String() {
-		case "q", "ctrl+c":
-			return m, tea.Quit
-		case "tab":
-			m.tab = (m.tab + 1) % 3
-		}
+		return m.handleKey(msg)
 	case CPUMsg:
 		m.cpu = msg.Snap
-		return m, wait(m.feeds.CPU, func(u collectors.Update[models.CPUSnapshot]) tea.Msg { return CPUMsg(u) })
+		m.uptime = msg.Snap.UptimeSeconds
+		m.addWarnings("cpu", msg.Warnings)
+		m.pushRings()
+		return m, m.rearmCPU()
+	case MemMsg:
+		m.mem = msg.Snap
+		m.addWarnings("memory", msg.Warnings)
+		m.pushRings()
+		return m, m.rearmMem()
+	case DiskMsg:
+		m.disks = msg.Snap
+		m.addWarnings("disk", msg.Warnings)
+		m.pushRings()
+		return m, m.rearmDisk()
+	case NetMsg:
+		m.nets = msg.Snap
+		m.addWarnings("network", msg.Warnings)
+		m.pushRings()
+		return m, m.rearmNet()
+	case GPUMsg:
+		m.gpus = msg.Snap
+		m.addWarnings("gpu", msg.Warnings)
+		m.pushRings()
+		return m, m.rearmGPU()
+	case ProcMsg:
+		m.table = msg.Snap
+		m.addWarnings("process", msg.Warnings)
+		m.clampSelection()
+		return m, m.rearmProc()
+	case SvcMsg:
+		m.svcs = msg.Snap
+		m.addWarnings("service", msg.Warnings)
+		m.clampSelection()
+		return m, m.rearmSvc()
+	case LogsMsg:
+		if m.drawer != nil && m.drawer.name == msg.Name {
+			m.drawer.lines, m.drawer.err = msg.Lines, msg.Err
+		}
+		return m, nil
+	case ActionMsg:
+		if msg.Err != nil {
+			m.status = fmt.Sprintf("%s %s: %v", msg.Verb, msg.Name, msg.Err)
+		} else {
+			m.status = fmt.Sprintf("%s %s: ok", msg.Verb, msg.Name)
+		}
+		return m, nil
 	}
 	return m, nil
+}
+
+// pushRings records the current value of every performance device.
+func (m *Model) pushRings() {
+	for _, d := range m.devices() {
+		ring := m.rings[d.key]
+		if ring == nil {
+			ring = NewRing(120)
+			m.rings[d.key] = ring
+		}
+		ring.Push(d.raw)
+	}
+}
+
+func (m *Model) clampSelection() {
+	rows := m.currentRows()
+	if len(rows) == 0 {
+		m.setSelKey("")
+		return
+	}
+	key := m.selKey()
+	for _, r := range rows {
+		if r.key == key {
+			return
+		}
+	}
+	m.setSelKey(rows[0].key)
 }
 
 // View renders. In Bubble Tea v2 View returns tea.View and screen options are
 // declared on it.
 func (m Model) View() tea.View {
-	s := lipgloss.NewStyle().Bold(true).Render("mcmon") + "\n"
-	v := tea.NewView(s)
+	v := tea.NewView(m.render())
 	v.AltScreen = true
 	return v
+}
+
+func (m Model) render() string {
+	if m.width < 60 || m.height < 15 {
+		w := m.width
+		if w < 10 {
+			w = 10
+		}
+		return clampLines([]string{
+			"mcmon",
+			"",
+			"terminal too small",
+			fmt.Sprintf("%dx%d (need 60x15)", m.width, m.height),
+		}, w, m.height)
+	}
+	header := m.renderHeader()
+	body := m.renderBody()
+	footer := m.renderFooter()
+
+	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
+	if bodyHeight < 1 {
+		bodyHeight = 1
+	}
+	bodyLines := strings.Split(body, "\n")
+	if len(bodyLines) > bodyHeight {
+		bodyLines = bodyLines[:bodyHeight]
+	}
+	for len(bodyLines) < bodyHeight {
+		bodyLines = append(bodyLines, fit("", m.width))
+	}
+	return header + "\n" + strings.Join(bodyLines, "\n") + "\n" + footer
+}
+
+func (m Model) renderHeader() string {
+	var tabs []string
+	for i, name := range tabNames {
+		label := fmt.Sprintf(" %d %s ", i+1, name)
+		if i == m.tab {
+			tabs = append(tabs, m.pal.tabSel.Render(label))
+		} else {
+			tabs = append(tabs, m.pal.tab.Render(label))
+		}
+	}
+	left := strings.Join(tabs, "")
+	right := fmt.Sprintf("%s  up %s  %s ", m.opts.Hostname, formatUptime(m.uptime), m.opts.Interval)
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		return fit(left, m.width)
+	}
+	return fit(left+strings.Repeat(" ", gap)+right, m.width)
+}
+
+func (m Model) renderFooter() string {
+	if m.confirm != nil {
+		return fit(m.pal.banner.Render(m.confirm.question+" [y/n]"), m.width)
+	}
+	line := m.helpLine()
+	if m.status != "" {
+		line = m.status
+	}
+	if m.filtering || m.filter != "" {
+		line = "/" + m.filter + "  (esc clears, enter accepts)"
+	}
+	return fit(line, m.width)
+}
+
+func formatUptime(sec uint64) string {
+	d := sec / 86400
+	h := (sec % 86400) / 3600
+	mnt := (sec % 3600) / 60
+	if d > 0 {
+		return fmt.Sprintf("%dd %dh %dm", d, h, mnt)
+	}
+	return fmt.Sprintf("%dh %dm", h, mnt)
+}
+
+func (m Model) renderBody() string {
+	switch m.tab {
+	case tabPerformance:
+		return m.renderPerformance()
+	case tabApps:
+		return m.renderApps()
+	case tabProcesses:
+		return m.renderProcesses()
+	default:
+		return m.renderServices()
+	}
+}
+
+// row is one selectable line with stable identity.
+type row struct {
+	key   string
+	cells []string
+}
+
+// currentRows is the visible, sorted row list of the active tab.
+func (m *Model) currentRows() []row {
+	switch m.tab {
+	case tabPerformance:
+		var rows []row
+		for _, d := range m.devices() {
+			rows = append(rows, row{key: d.key, cells: []string{d.label, d.value}})
+		}
+		return rows
+	case tabApps:
+		return m.appRows()
+	case tabProcesses:
+		return m.procRows()
+	default:
+		return m.serviceRows()
+	}
+}
+
+func (m *Model) selKey() string {
+	switch m.tab {
+	case tabPerformance:
+		rows := m.devices()
+		if m.devSel >= 0 && m.devSel < len(rows) {
+			return rows[m.devSel].key
+		}
+		return ""
+	case tabApps:
+		return m.apps.selKey
+	case tabProcesses:
+		return m.procs.selKey
+	default:
+		return m.svc.selKey
+	}
+}
+
+func (m *Model) setSelKey(key string) {
+	switch m.tab {
+	case tabPerformance:
+		for i, d := range m.devices() {
+			if d.key == key {
+				m.devSel = i
+				return
+			}
+		}
+	case tabApps:
+		m.apps.selKey = key
+	case tabProcesses:
+		m.procs.selKey = key
+	default:
+		m.svc.selKey = key
+	}
+}
+
+// selectedRow returns the row under the cursor.
+func (m *Model) selectedRow() (row, bool) {
+	rows := m.currentRows()
+	key := m.selKey()
+	for _, r := range rows {
+		if r.key == key {
+			return r, true
+		}
+	}
+	if len(rows) > 0 {
+		return rows[0], true
+	}
+	return row{}, false
+}
+
+// moveSelection moves the cursor by delta rows, clamped.
+func (m *Model) moveSelection(delta int) {
+	rows := m.currentRows()
+	if len(rows) == 0 {
+		return
+	}
+	idx := 0
+	key := m.selKey()
+	for i, r := range rows {
+		if r.key == key {
+			idx = i
+			break
+		}
+	}
+	idx += delta
+	if idx < 0 {
+		idx = 0
+	}
+	if idx >= len(rows) {
+		idx = len(rows) - 1
+	}
+	m.setSelKey(rows[idx].key)
+}
+
+func (m Model) pageSize() int {
+	n := m.height - 7
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+// state returns the tabState of the active tab.
+func (m *Model) state() *tabState {
+	switch m.tab {
+	case tabApps:
+		return &m.apps
+	case tabProcesses:
+		return &m.procs
+	default:
+		return &m.svc
+	}
+}
+
+// nextSort cycles the sort column of the active tab.
+func (m *Model) nextSort() {
+	st := m.state()
+	st.sortCol = (st.sortCol + 1) % 4
+}
+
+// filtered reports whether a name matches the active filter.
+func (m Model) filtered(name string) bool {
+	if m.filter == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(name), strings.ToLower(m.filter))
+}
+
+// sortedProcessIDs returns the process IDs in ascending order.
+func (m Model) sortedProcessIDs() []uint32 {
+	ids := make([]uint32, 0, len(m.table.Procs))
+	for pid := range m.table.Procs {
+		ids = append(ids, pid)
+	}
+	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
+	return ids
+}
+
+// UsageFor returns the stats a process row shows (own or merged subtree).
+func (m Model) UsageFor(p *models.Process) models.UsageStats {
+	if p == nil {
+		return models.UsageStats{}
+	}
+	if !m.procs.merged {
+		return p.Usage
+	}
+	return mergedUsage(m.table.Procs, p.PID, map[uint32]bool{})
+}
+
+// mergedUsage is a local copy so the TUI does not import the aggregator.
+func mergedUsage(procs map[uint32]*models.Process, pid uint32, visited map[uint32]bool) models.UsageStats {
+	var out models.UsageStats
+	p, ok := procs[pid]
+	if !ok || visited[pid] {
+		return out
+	}
+	visited[pid] = true
+	out = p.Usage
+	for _, c := range p.Children {
+		out.Merge(mergedUsage(procs, c, visited))
+	}
+	return out
 }

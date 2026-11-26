@@ -1,0 +1,161 @@
+package tui
+
+import (
+	"fmt"
+	"sort"
+)
+
+// procRoot returns the smallest PID (normally 1); it is hidden from the list.
+func (m Model) procRoot() uint32 {
+	if len(m.table.Procs) == 0 {
+		return 0
+	}
+	root := ^uint32(0)
+	for pid := range m.table.Procs {
+		if pid < root {
+			root = pid
+		}
+	}
+	return root
+}
+
+// procRows renders the tree view (default) or the flat list.
+func (m *Model) procRows() []row {
+	root := m.procRoot()
+	if root == 0 {
+		return nil
+	}
+	if m.procs.flat {
+		var ids []uint32
+		for _, pid := range m.descendants(root) {
+			if m.procMatches(pid) {
+				ids = append(ids, pid)
+			}
+		}
+		return m.procRowsFor(ids, 0)
+	}
+	var rows []row
+	m.walkTree(root, 0, &rows)
+	return rows
+}
+
+// descendants returns every descendant of pid in ascending order.
+func (m Model) descendants(pid uint32) []uint32 {
+	var out []uint32
+	stack := append([]uint32(nil), m.table.Procs[pid].Children...)
+	for len(stack) > 0 {
+		cur := stack[0]
+		stack = stack[1:]
+		if _, ok := m.table.Procs[cur]; !ok {
+			continue
+		}
+		out = append(out, cur)
+		stack = append(stack, m.table.Procs[cur].Children...)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	return out
+}
+
+// procMatches reports whether a process or any descendant matches the filter.
+func (m Model) procMatches(pid uint32) bool {
+	p := m.table.Procs[pid]
+	if p == nil {
+		return false
+	}
+	if m.filtered(DisplayName(p)) || m.filtered(fmt.Sprintf("%d", pid)) {
+		return true
+	}
+	for _, c := range p.Children {
+		if m.procMatches(c) {
+			return true
+		}
+	}
+	return false
+}
+
+// walkTree appends the children of pid depth-first.
+func (m *Model) walkTree(pid uint32, depth int, rows *[]row) {
+	p := m.table.Procs[pid]
+	if p == nil {
+		return
+	}
+	kids := append([]uint32(nil), p.Children...)
+	m.sortPIDs(kids)
+	for _, c := range kids {
+		if !m.procMatches(c) {
+			continue
+		}
+		*rows = append(*rows, m.procRow(c, depth))
+		m.walkTree(c, depth+1, rows)
+	}
+}
+
+// sortPIDs orders siblings by the active sort column.
+func (m Model) sortPIDs(ids []uint32) {
+	col := m.procs.sortCol
+	rev := m.procs.reverse
+	sort.SliceStable(ids, func(i, j int) bool {
+		a, b := m.table.Procs[ids[i]], m.table.Procs[ids[j]]
+		if a == nil || b == nil {
+			return ids[i] < ids[j]
+		}
+		switch col {
+		case 1:
+			return numLess(float64(ids[i]), float64(ids[j]), rev)
+		case 2:
+			return numLess(m.UsageFor(a).CPUPct, m.UsageFor(b).CPUPct, rev)
+		case 3:
+			return numLess(float64(m.UsageFor(a).MemoryBytes), float64(m.UsageFor(b).MemoryBytes), rev)
+		default:
+			if rev {
+				return DisplayName(a) > DisplayName(b)
+			}
+			return DisplayName(a) < DisplayName(b)
+		}
+	})
+}
+
+func (m *Model) procRow(pid uint32, depth int) row {
+	p := m.table.Procs[pid]
+	u := m.UsageFor(p)
+	indent := ""
+	for i := 0; i < depth; i++ {
+		indent += "  "
+	}
+	return row{key: fmt.Sprintf("%d", pid), cells: []string{
+		indent + "└ " + Truncate(DisplayName(p), 34),
+		fmt.Sprintf("%d", pid),
+		string(p.State),
+		FormatPct(u.CPUPct),
+		FormatBytes(u.MemoryBytes),
+		FormatRate(u.DiskBps),
+		FormatPct(u.GPUPct),
+		FormatBytes(u.GPUMemBytes),
+	}}
+}
+
+func (m *Model) procRowsFor(ids []uint32, depth int) []row {
+	rows := make([]row, 0, len(ids))
+	for _, pid := range ids {
+		rows = append(rows, m.procRow(pid, depth))
+	}
+	return rows
+}
+
+func (m Model) renderProcesses() string {
+	cols := []col{
+		{title: "Name", weight: 30},
+		{title: "PID", weight: 8, right: true},
+		{title: "State", weight: 12},
+		{title: "CPU %", weight: 9, right: true},
+		{title: "Memory", weight: 12, right: true},
+		{title: "Disk", weight: 11, right: true},
+		{title: "GPU %", weight: 9, right: true},
+		{title: "GPU Mem", weight: 12, right: true},
+	}
+	height := m.height - 3
+	return stringList(m.renderTable(cols, m.procRows(), height))
+}
+
+// toggleMerged is exposed for tests.
+func (m *Model) toggleMerged() { m.procs.merged = !m.procs.merged }

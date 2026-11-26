@@ -1,0 +1,40 @@
+[1;7m 1 Performance [m 2 Apps  3 Processes  4 Services                                               testhost  up 3d 4h 5m  1s 
+[7m> CPU                   37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄[m [1mCPU AMD Ryzen 9 7950X[m                                      
+  Memory                37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ [2mutilization   [m37.5 %                                       
+  Disk nvme0n1          12.5% ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂ [2mkernel        [m12.5 %                                       
+  Disk sda               0.5% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ [2mspark         [m             ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  
+  Net eth0           146.5 K… ██████████████████████████████ [2mfrequency     [m4200.0 MHz (cpufreq)                         
+  GPU 1 NVIDIA GeFo…    22.0% ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃ [2mbase          [m4500.0 MHz                                   
+  GPU 2 Battlemage …     0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ [2mgovernor      [mpowersave                                    
+  GPU 3 Battlemage …     0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ [2mdriver        [mamd-pstate-epp                               
+                                                             [2mepp           [mbalance_performance                          
+                                                             [2mtemp          [m61.5 °C                                      
+                                                             [2mpower         [m—                                            
+                                                             [2mcaches        [mL1 64.0 KiB  L2 1.0 MiB  L3 64.0 MiB         
+                                                             [2msockets       [m1 (4 logical)                                
+                                                             [2mprocesses     [m120 / 480 threads                            
+                                                             [2muptime        [m3d 4h 5m                                     
+                                                             [2mload          [m0.5 0.6 0.7                                  
+                                                             [2mvirt          [mAMD-V                                        
+                                                                                                                        
+                                                             [1mper-thread[m                                                 
+                                                             cpu0 10.0%                   cpu2 30.0%                    
+                                                             cpu1 20.0%                   cpu3 90.0%                    
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+                                                                                                                        
+
+1-4 tabs · h/l device · j/k · / filter · ? help · q quit

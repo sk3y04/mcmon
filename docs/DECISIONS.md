@@ -71,3 +71,14 @@ Spec references are to `docs/SPEC.md`.
 | P5-3 | A full refresh reads properties (`GetAll` on Unit + Service) only for units that are not already cached; existing units are updated from `PropertiesChanged` signals. | Avoids ~280 D-Bus round-trips every 5 s while keeping new units complete. |
 | P5-4 | `Logs` caps the line count at 5 even when the caller asks for more, and treats partial output with a non-zero `journalctl` exit as success. | Spec says at most 5 lines; journalctl exits non-zero when the journal is rotated or has warnings but still prints usable lines. |
 | P5-5 | OpenRC support is minimal and unverified on this host. | Spec marks the state directories `[?]`; the systemd path must not be destabilised for an untestable fallback. |
+
+## Phase 6 (TUI)
+
+| # | Decision | Reason |
+|---|---|---|
+| P6-1 | `bubbles/v2` is not imported; filter input, help line and scrolling are hand-written. | `bubbles/table` is forbidden by the spec, the remaining widgets are small, and hand-writing keeps golden frames byte-stable. The module list stays at the pinned minimum. |
+| P6-2 | The process collector reads `status`/`io` on alternate ticks per PID and carries a per-PID timestamp. | Needed to stay under the 5 %-of-one-core budget; rates remain exact because they divide by the PID's own elapsed time, not the nominal interval. Memory/disk values can be up to one tick old. |
+| P6-3 | The `/proc/<pid>/maps` walk is sharded over five ticks with the share recomputed each tick from the cached maps. | A full maps scan every 5 s cost more than the rest of the collector combined; the harmonic-mean share still uses all cached mappings, so values match a full scan. |
+| P6-4 | Static inputs are cached: CPU name/sockets/caches/topology 30 s, interface kind+speed 5 s, addresses 10 s, PATH lookups per process name. | Each is expensive and slow-changing; the caches are the difference between 12 % and 4.6 % of one core on a 950-PID host. |
+| P6-5 | Actions run in Cmds through injected `Actions` callbacks; the TUI never imports a concrete collector. | Keeps `internal/tui` limited to `models` and the generic `collectors` package, and keeps `Update` non-blocking. |
+| P6-6 | `?` expands the footer help instead of a modal overlay. | A modal would have to displace the table and fight the golden frames; the key map is short enough for one line. |

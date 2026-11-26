@@ -1,0 +1,399 @@
+package tui
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+
+	"github.com/example/mcmon/internal/models"
+)
+
+// synthetic returns a deterministic data set for the view tests.
+func synthetic() (models.CPUSnapshot, models.MemorySnapshot, []models.DiskSnapshot,
+	[]models.NetSnapshot, []models.GPUSnapshot, models.ProcessTable, []models.Service) {
+	cpu := models.CPUSnapshot{
+		Name: "AMD Ryzen 9 7950X", Sockets: 1, LogicalCPUs: 4,
+		UtilizationPct: 37.5, KernelPct: 12.5,
+		PerThreadPct:    []float64{10, 20, 30, 90},
+		PerThreadKernel: []float64{1, 2, 3, 4},
+		FreqMHz:         models.Some(4200.0), FreqSource: "cpufreq",
+		BaseFreqMHz:   models.Some(4500.0),
+		Governor:      models.Some("powersave"),
+		ScalingDriver: models.Some("amd-pstate-epp"),
+		EPP:           models.Some("balance_performance"),
+		TempC:         models.Some(61.5),
+		PowerW:        models.None[float64](),
+		L1Bytes:       models.Some(uint64(64 * 1024)),
+		L2Bytes:       models.Some(uint64(1 << 20)),
+		L3Bytes:       models.Some(uint64(64 << 20)),
+		Processes:     120, Threads: 480,
+		UptimeSeconds:  3*86400 + 4*3600 + 5*60,
+		LoadAvg:        [3]models.Opt[float64]{models.Some(0.5), models.Some(0.6), models.Some(0.7)},
+		Virtualization: models.Some("AMD-V"),
+	}
+	mem := models.MemorySnapshot{
+		Total: 64 << 30, Available: 40 << 30, Free: 20 << 30, Used: 24 << 30,
+		Modified: 1 << 20, Standby: 15 << 30, Buffers: 1 << 20, Cached: 12 << 30,
+		Dirty: 1 << 20, SwapTotal: 8 << 30, SwapUsed: 1 << 30,
+		ZramOrig: 100 << 20, ZramCompr: 40 << 20, ARCUsed: models.Some(uint64(2 << 30)),
+	}
+	disks := []models.DiskSnapshot{
+		{ID: "nvme0n1", Kind: "nvme", BusyPct: 12.5, ReadBps: 1 << 20, WriteBps: 2 << 20,
+			ResponseMs: 0.4, Model: models.Some("Samsung SSD 990"), CapacityBytes: models.Some(uint64(2 << 40)),
+			Mounts: []string{"/", "/home"}},
+		{ID: "sda", Kind: "hdd", BusyPct: 0.5, Model: models.Some("ATA ST3000"), CapacityBytes: models.Some(uint64(3 << 40))},
+	}
+	nets := []models.NetSnapshot{
+		{Name: "eth0", Kind: "wired", RxBps: 125000, TxBps: 25000, LinkSpeedBps: models.Some(uint64(125000000)),
+			Addrs: []string{"192.0.2.10/24"}},
+	}
+	gpus := []models.GPUSnapshot{
+		{Static: models.GPUStatic{ID: "0000:01:00.0", Vendor: models.VendorNVIDIA, Driver: "nvidia",
+			Name: "NVIDIA GeForce RTX 3090", VendorID: 0x10de, MaxPCIeGen: models.Some(4), MaxPCIeLanes: models.Some(16)},
+			Dynamic: models.GPUDynamic{UtilizationPct: models.Some(22.0), UtilizationSrc: "device",
+				VRAMTotal: models.Some(uint64(24 << 30)), VRAMUsed: models.Some(uint64(2 << 30)),
+				TempC: models.Some(40.0), PowerW: models.Some(36.0), MaxPowerW: models.Some(350.0),
+				ClockMHz: models.Some(210.0), MaxClockMHz: models.Some(2100.0),
+				PCIeGen: models.Some(1), PCIeLanes: models.Some(16),
+				EncoderPct: models.Some(0.0), DecoderPct: models.Some(0.0)},
+			Procs: map[uint32]models.GPUProcessUsage{
+				7: {PID: 7, GPUPct: models.Some(22.0), MemoryBytes: models.Some(uint64(2 << 30)), Valid: true},
+			}},
+		{Static: models.GPUStatic{ID: "0000:43:00.0", Vendor: models.VendorIntel, Driver: "xe",
+			Name: "Battlemage G21 [Arc Pro B60]", MaxPCIeGen: models.Some(4), MaxPCIeLanes: models.Some(8)},
+			Dynamic: models.GPUDynamic{UtilizationPct: models.Some(0.0), UtilizationSrc: "process_sum",
+				VRAMTotal: models.Some(uint64(24 << 30)), VRAMUsed: models.Some(uint64(30 << 20)),
+				TempC: models.Some(62.0), PowerW: models.Some(39.6), MaxPowerW: models.Some(200.0),
+				FanRPM: models.Some(988.0), ClockMHz: models.Some(1200.0), MaxClockMHz: models.Some(2400.0),
+				PCIeGen: models.Some(4), PCIeLanes: models.Some(8)}},
+		{Static: models.GPUStatic{ID: "0000:63:00.0", Vendor: models.VendorIntel, Driver: "xe",
+			Name: "Battlemage G21 [Arc Pro B60]"},
+			Dynamic: models.GPUDynamic{UtilizationPct: models.Some(0.0)}},
+	}
+	procs := map[uint32]*models.Process{
+		1: {PID: 1, Name: "systemd", State: models.StateSleeping, Children: []uint32{10, 12, 13},
+			Usage: models.UsageStats{CPUPct: 0.1, MemoryBytes: 10 << 20}},
+		10: {PID: 10, Parent: 1, Name: "gnome-shell", State: models.StateSleeping,
+			Children: []uint32{11}, StartTicks: 100,
+			Usage: models.UsageStats{CPUPct: 3.5, MemoryBytes: 300 << 20, GPUPct: 22, GPUMemBytes: 2 << 30}},
+		11: {PID: 11, Parent: 10, Name: "gnome-helper", State: models.StateRunning,
+			Usage: models.UsageStats{CPUPct: 1.5, MemoryBytes: 50 << 20}},
+		12: {PID: 12, Parent: 1, Name: "foot", State: models.StateSleeping,
+			Usage: models.UsageStats{CPUPct: 0.5, MemoryBytes: 80 << 20}},
+		13: {PID: 13, Parent: 1, Name: "kworker/0:1", State: models.StateRunning,
+			Usage: models.UsageStats{CPUPct: 0.0}},
+	}
+	apps := []models.App{
+		{ID: "org.gnome.Shell", Name: "GNOME Shell", Command: "/usr/bin/gnome-shell",
+			PIDs: []uint32{10, 11}, Primary: []uint32{10}, Source: "exe",
+			Usage: models.UsageStats{CPUPct: 5, MemoryBytes: 350 << 20, GPUPct: 22, GPUMemBytes: 2 << 30}},
+		{ID: "foot", Name: "Foot", Command: "/usr/bin/foot", PIDs: []uint32{12}, Primary: []uint32{12},
+			Source: "cgroup", Usage: models.UsageStats{CPUPct: 0.5, MemoryBytes: 80 << 20}},
+	}
+	table := models.ProcessTable{At: time.Unix(0, 0), Procs: procs, Apps: apps}
+	svcs := []models.Service{
+		{ID: 1, Scope: models.ScopeSystem, Name: "sshd.service", Enabled: true, Running: true,
+			ActiveState: "active", LoadState: "loaded", PID: models.Some(uint32(812)),
+			Description: models.Some("OpenSSH Daemon")},
+		{ID: 2, Scope: models.ScopeSystem, Name: "cron.service", ActiveState: "inactive",
+			LoadState: "loaded", Description: models.Some("Periodic Command Scheduler")},
+		{ID: 3, Scope: models.ScopeUser, Name: "app-gnome-shell@autostart.service",
+			Enabled: true, Running: true, ActiveState: "active", LoadState: "loaded",
+			PID: models.Some(uint32(10)), User: models.Some("anima")},
+	}
+	return cpu, mem, disks, nets, gpus, table, svcs
+}
+
+const hostname = "testhost"
+
+// newTestModel builds a model with synthetic data at size w×h.
+func newTestModel(t *testing.T, w, h int) Model {
+	t.Helper()
+	t.Setenv("NO_COLOR", "1")
+	cpu, mem, disks, nets, gpus, table, svcs := synthetic()
+	m := New(Options{Hostname: hostname, Interval: time.Second})
+	m.width, m.height = w, h
+	m.cpu, m.mem, m.disks, m.nets, m.gpus = cpu, mem, disks, nets, gpus
+	m.table, m.svcs = table, svcs
+	m.uptime = cpu.UptimeSeconds
+	for i := 0; i < 30; i++ {
+		m.pushRings()
+	}
+	m.clampSelection()
+	return m
+}
+
+// press sends a key and returns the updated model.
+func press(t *testing.T, m Model, key string) Model {
+	t.Helper()
+	next, _ := m.handleKeyString(key)
+	nm, ok := next.(Model)
+	if !ok {
+		t.Fatalf("unexpected model type %T", next)
+	}
+	return nm
+}
+
+func TestTabSwitching(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	if m.tab != tabPerformance {
+		t.Fatalf("initial tab = %d", m.tab)
+	}
+	for _, c := range []struct {
+		key  string
+		want int
+	}{
+		{"2", tabApps}, {"tab", tabProcesses}, {"tab", tabServices},
+		{"tab", tabPerformance}, {"shift+tab", tabServices}, {"1", tabPerformance},
+		{"3", tabProcesses}, {"4", tabServices},
+	} {
+		m = press(t, m, c.key)
+		if m.tab != c.want {
+			t.Fatalf("after %q tab = %d, want %d", c.key, m.tab, c.want)
+		}
+	}
+}
+
+func TestFilterNarrowsRows(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "3")
+	all := len(m.procRows())
+	m = press(t, m, "/")
+	for _, r := range "foot" {
+		m = press(t, m, string(r))
+	}
+	rows := m.procRows()
+	if len(rows) == 0 || len(rows) >= all {
+		t.Fatalf("filter did not narrow: %d of %d", len(rows), all)
+	}
+	for _, r := range rows {
+		if !strings.Contains(strings.ToLower(r.cells[0]), "foot") {
+			t.Fatalf("row %q does not match the filter", r.cells[0])
+		}
+	}
+	m = press(t, m, "esc")
+	if len(m.procRows()) != all {
+		t.Fatalf("esc did not clear the filter")
+	}
+}
+
+func TestSortToggle(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "2")
+	if m.apps.sortCol != 0 {
+		t.Fatalf("sortCol = %d", m.apps.sortCol)
+	}
+	m = press(t, m, "s")
+	if m.apps.sortCol != 1 {
+		t.Fatalf("sortCol after s = %d", m.apps.sortCol)
+	}
+	m = press(t, m, "S")
+	if !m.apps.reverse {
+		t.Fatal("S must reverse")
+	}
+	m = press(t, m, "S")
+	if m.apps.reverse {
+		t.Fatal("S must toggle back")
+	}
+}
+
+func TestSelectionStableAcrossRefresh(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "3")
+	m = press(t, m, "j")
+	m = press(t, m, "j")
+	sel := m.procs.selKey
+	if sel == "" {
+		t.Fatal("no selection")
+	}
+	// A new process appears and the tree is re-rendered.
+	cpu, mem, disks, nets, gpus, table, svcs := synthetic()
+	table.Procs[99] = &models.Process{PID: 99, Parent: 1, Name: "newproc",
+		Usage: models.UsageStats{CPUPct: 9}}
+	table.Procs[1].Children = append(table.Procs[1].Children, 99)
+	m, _ = update(m, ProcMsg{Snap: table})
+	if m.procs.selKey != sel {
+		t.Fatalf("selection moved: %q -> %q", sel, m.procs.selKey)
+	}
+	_ = cpu
+	_ = mem
+	_ = disks
+	_ = nets
+	_ = gpus
+	_ = svcs
+}
+
+// update feeds a tea.Msg and returns the model.
+func update(m Model, msg tea.Msg) (Model, tea.Cmd) {
+	next, cmd := m.Update(msg)
+	return next.(Model), cmd
+}
+
+func TestQuit(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	next, cmd := m.handleKeyString("q")
+	if _, ok := next.(Model); !ok {
+		t.Fatal("model type")
+	}
+	if cmd == nil {
+		t.Fatal("q must return a command")
+	}
+	if _, ok := cmd().(tea.QuitMsg); !ok {
+		t.Fatalf("q returned %T, want tea.QuitMsg", cmd())
+	}
+}
+
+func TestTerminalTooSmall(t *testing.T) {
+	m := newTestModel(t, 40, 10)
+	if !strings.Contains(m.render(), "terminal too small") {
+		t.Fatalf("render:\n%s", m.render())
+	}
+}
+
+func TestWidthAndHeightInvariants(t *testing.T) {
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		for tab := 0; tab < tabCount; tab++ {
+			m := newTestModel(t, size[0], size[1])
+			m.tab = tab
+			out := m.render()
+			lines := strings.Split(out, "\n")
+			if len(lines) != size[1] {
+				t.Fatalf("%dx%d tab %d: %d lines", size[0], size[1], tab, len(lines))
+			}
+			for i, l := range lines {
+				if lipgloss.Width(l) > size[0] {
+					t.Fatalf("%dx%d tab %d line %d width %d: %q", size[0], size[1], tab, i, lipgloss.Width(l), l)
+				}
+			}
+		}
+	}
+}
+
+func TestMixedRigGPUDevices(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	var gpuRows []perfDevice
+	for _, d := range m.devices() {
+		if d.kind == "gpu" {
+			gpuRows = append(gpuRows, d)
+		}
+	}
+	if len(gpuRows) != 3 {
+		t.Fatalf("gpu rows = %d", len(gpuRows))
+	}
+	if !strings.Contains(gpuRows[0].label, "RTX 3090") ||
+		!strings.Contains(gpuRows[1].label, "Arc Pro B60") ||
+		!strings.Contains(gpuRows[2].label, "Arc Pro B60") {
+		t.Fatalf("labels = %q %q %q", gpuRows[0].label, gpuRows[1].label, gpuRows[2].label)
+	}
+}
+
+func TestActionsAskForConfirmation(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "3")
+	m.confirm = nil
+	m.status = ""
+	m = press(t, m, "x")
+	if m.confirm == nil {
+		t.Fatal("x must ask for confirmation")
+	}
+	// 'n' cancels without doing anything.
+	m = press(t, m, "n")
+	if m.confirm != nil || m.status != "cancelled" {
+		t.Fatalf("confirm=%v status=%q", m.confirm, m.status)
+	}
+}
+
+func TestServiceConfirmation(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "4")
+	m = press(t, m, "u")
+	if m.confirm == nil || !strings.HasPrefix(m.confirm.action, "service:start") {
+		t.Fatalf("confirm = %+v", m.confirm)
+	}
+	m = press(t, m, "n")
+	if m.confirm != nil {
+		t.Fatal("n must cancel")
+	}
+}
+
+func TestGoldenViews(t *testing.T) {
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		_ = os.MkdirAll("testdata/golden", 0o755)
+	}
+	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+		for tab := 0; tab < tabCount; tab++ {
+			m := newTestModel(t, size[0], size[1])
+			m.tab = tab
+			name := fmt.Sprintf("%s_%dx%d.txt", strings.ToLower(tabNames[tab]), size[0], size[1])
+			path := filepath.Join("testdata/golden", name)
+			got := m.render()
+			if os.Getenv("UPDATE_GOLDEN") == "1" {
+				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
+					t.Fatal(err)
+				}
+				continue
+			}
+			want, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatalf("missing golden %s (run UPDATE_GOLDEN=1 go test ./internal/tui)", path)
+			}
+			if got != string(want) {
+				t.Errorf("%s mismatch:\n--- got ---\n%s\n--- want ---\n%s", name, got, want)
+			}
+		}
+	}
+}
+
+func TestDisplayNameVectors(t *testing.T) {
+	cases := []struct {
+		p    models.Process
+		want string
+	}{
+		{models.Process{Exe: "", Cmd: []string{"/opt/foo bar/baz:"}, Name: "x"}, "foo"},
+		{models.Process{Exe: "/usr/bin/wine64-preloader", Cmd: []string{`C:\Program Files\Game\game.exe`}, Name: "wine"}, "game.exe"},
+		{models.Process{Exe: "/usr/bin/firefox", Name: "firefox"}, "firefox"},
+		{models.Process{Exe: "", Cmd: nil, Name: "kworker/0:1"}, "kworker/0:1"},
+	}
+	for _, c := range cases {
+		if got := DisplayName(&c.p); got != c.want {
+			t.Errorf("DisplayName(%+v) = %q, want %q", c.p, got, c.want)
+		}
+	}
+}
+
+func TestFormatHelpers(t *testing.T) {
+	if got := FormatBytes(1536); got != "1.5 KiB" {
+		t.Errorf("FormatBytes = %q", got)
+	}
+	if got := FormatBytes(2 << 30); got != "2.0 GiB" {
+		t.Errorf("FormatBytes = %q", got)
+	}
+	if got := FormatRate(1024); got != "1.0 KiB/s" {
+		t.Errorf("FormatRate = %q", got)
+	}
+	if got := Truncate("abcdef", 4); lipgloss.Width(got) != 4 {
+		t.Errorf("Truncate width = %d (%q)", lipgloss.Width(got), got)
+	}
+}
+
+func TestMergedProcessStats(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m.tab = tabProcesses
+	m.selKey() // ensure a selection exists
+	p := m.table.Procs[10]
+	own := m.UsageFor(p)
+	if own.CPUPct != 3.5 {
+		t.Fatalf("own usage = %+v", own)
+	}
+	m.procs.merged = true
+	merged := m.UsageFor(p)
+	if merged.CPUPct != 5.0 || merged.MemoryBytes != 350<<20 {
+		t.Fatalf("merged usage = %+v", merged)
+	}
+}

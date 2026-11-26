@@ -2,11 +2,7 @@
 // status (hybrid PSS), io, cmdline, exe, task counts and the children map.
 package process
 
-import (
-	"strconv"
-
-	"github.com/example/mcmon/internal/models"
-)
+import "github.com/example/mcmon/internal/models"
 
 // statInfo is the subset of /proc/<pid>/stat the collector needs.
 type statInfo struct {
@@ -20,35 +16,57 @@ type statInfo struct {
 }
 
 // parseStat anchors on the first '(' and the LAST ')' because comm may contain
-// spaces and parentheses.
+// spaces and parentheses, then walks the remaining fields by position without
+// allocating a slice.
 func parseStat(b []byte) (statInfo, bool) {
 	open := indexByte(b, '(')
 	close := lastIndexByte(b, ')')
 	if open < 0 || close < open {
 		return statInfo{}, false
 	}
-	pid, err := strconv.ParseUint(string(trimSpace(b[:open])), 10, 32)
-	if err != nil {
+	pid, ok := parseUint(trimSpace(b[:open]))
+	if !ok {
 		return statInfo{}, false
 	}
 	s := statInfo{pid: uint32(pid), comm: string(b[open+1 : close])}
-	f := fields(b[close+1:])
-	// f[0]=state(3) f[1]=ppid(4) f[11]=utime(14) f[12]=stime(15) f[19]=starttime(22)
-	if len(f) < 20 || len(f[0]) == 0 {
+	rest := b[close+1:]
+	field := 0
+	for i := 0; i < len(rest); {
+		for i < len(rest) && isSpace(rest[i]) {
+			i++
+		}
+		start := i
+		for i < len(rest) && !isSpace(rest[i]) {
+			i++
+		}
+		if start == i {
+			break
+		}
+		tok := rest[start:i]
+		switch field {
+		case 0: // state (field 3)
+			s.state = stateFromLetter(tok[0])
+		case 1: // ppid (field 4)
+			if v, ok := parseUint(tok); ok {
+				s.ppid = uint32(v)
+			}
+		case 11: // utime (field 14)
+			if v, ok := parseUint(tok); ok {
+				s.utime = v
+			}
+		case 12: // stime (field 15)
+			if v, ok := parseUint(tok); ok {
+				s.stime = v
+			}
+		case 19: // starttime (field 22)
+			if v, ok := parseUint(tok); ok {
+				s.starttime = v
+			}
+		}
+		field++
+	}
+	if field < 20 {
 		return statInfo{}, false
-	}
-	s.state = stateFromLetter(f[0][0])
-	if v, err := strconv.ParseUint(f[1], 10, 32); err == nil {
-		s.ppid = uint32(v)
-	}
-	if v, err := strconv.ParseUint(f[11], 10, 64); err == nil {
-		s.utime = v
-	}
-	if v, err := strconv.ParseUint(f[12], 10, 64); err == nil {
-		s.stime = v
-	}
-	if v, err := strconv.ParseUint(f[19], 10, 64); err == nil {
-		s.starttime = v
 	}
 	return s, true
 }
@@ -80,6 +98,8 @@ func stateFromLetter(c byte) models.ProcState {
 	return models.StateUnknown
 }
 
+func isSpace(c byte) bool { return c == ' ' || c == '\t' || c == '\n' || c == '\r' }
+
 func indexByte(b []byte, c byte) int {
 	for i := range b {
 		if b[i] == c {
@@ -100,26 +120,40 @@ func lastIndexByte(b []byte, c byte) int {
 
 func trimSpace(b []byte) []byte {
 	start, end := 0, len(b)
-	for start < end && (b[start] == ' ' || b[start] == '\t' || b[start] == '\n') {
+	for start < end && isSpace(b[start]) {
 		start++
 	}
-	for end > start && (b[end-1] == ' ' || b[end-1] == '\t' || b[end-1] == '\n') {
+	for end > start && isSpace(b[end-1]) {
 		end--
 	}
 	return b[start:end]
 }
 
-// fields splits on ASCII whitespace without allocating a []string header per
-// call site (still allocates the slice, which is fine at this frequency).
+// parseUint parses ASCII digits without allocating.
+func parseUint(b []byte) (uint64, bool) {
+	if len(b) == 0 {
+		return 0, false
+	}
+	var v uint64
+	for _, c := range b {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + uint64(c-'0')
+	}
+	return v, true
+}
+
+// fields splits on ASCII whitespace. Only used on the cold paths (maps parsing).
 func fields(b []byte) []string {
 	var out []string
 	i := 0
 	for i < len(b) {
-		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n') {
+		for i < len(b) && isSpace(b[i]) {
 			i++
 		}
 		start := i
-		for i < len(b) && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' {
+		for i < len(b) && !isSpace(b[i]) {
 			i++
 		}
 		if start < i {

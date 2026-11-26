@@ -1,8 +1,6 @@
 package process
 
-import (
-	"strconv"
-)
+import "bytes"
 
 // statusInfo is the memory subset of /proc/<pid>/status, in bytes.
 type statusInfo struct {
@@ -12,44 +10,79 @@ type statusInfo struct {
 	vmSwap   uint64
 }
 
-// parseStatus reads RssAnon/RssFile/RssShmem/VmSwap (values are in kB).
+// parseStatus reads RssAnon/RssFile/RssShmem/VmSwap (values are in kB) by prefix,
+// without splitting the file into a slice of lines and fields.
 func parseStatus(b []byte) statusInfo {
 	var s statusInfo
-	for _, line := range splitLines(b) {
-		f := fields(line)
-		if len(f) < 2 {
+	for len(b) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			line, b = b[:i], b[i+1:]
+		} else {
+			line, b = b, nil
+		}
+		v, ok := statusValue(line)
+		if !ok {
 			continue
 		}
-		key := trimColon(f[0])
-		v, err := strconv.ParseUint(f[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch key {
-		case "RssAnon":
+		switch {
+		case bytes.HasPrefix(line, []byte("RssAnon:")):
 			s.rssAnon = v * 1024
-		case "RssFile":
+		case bytes.HasPrefix(line, []byte("RssFile:")):
 			s.rssFile = v * 1024
-		case "RssShmem":
+		case bytes.HasPrefix(line, []byte("RssShmem:")):
 			s.rssShmem = v * 1024
-		case "VmSwap":
+		case bytes.HasPrefix(line, []byte("VmSwap:")):
 			s.vmSwap = v * 1024
 		}
 	}
 	return s
 }
 
+// statusValue returns the first integer of a "Key:\t value kB" line.
+func statusValue(line []byte) (uint64, bool) {
+	c := bytes.IndexByte(line, ':')
+	if c < 0 {
+		return 0, false
+	}
+	i := c + 1
+	for i < len(line) && isSpace(line[i]) {
+		i++
+	}
+	start := i
+	for i < len(line) && line[i] >= '0' && line[i] <= '9' {
+		i++
+	}
+	if start == i {
+		return 0, false
+	}
+	return parseUint(line[start:i])
+}
+
 // parseStatm returns field 1 (resident pages) times the page size.
 func parseStatm(b []byte, pageSize uint64) uint64 {
-	f := fields(b)
-	if len(f) < 2 {
-		return 0
+	field := 0
+	for i := 0; i < len(b); {
+		for i < len(b) && isSpace(b[i]) {
+			i++
+		}
+		start := i
+		for i < len(b) && !isSpace(b[i]) {
+			i++
+		}
+		if start == i {
+			break
+		}
+		if field == 1 {
+			v, ok := parseUint(b[start:i])
+			if !ok {
+				return 0
+			}
+			return v * pageSize
+		}
+		field++
 	}
-	v, err := strconv.ParseUint(f[1], 10, 64)
-	if err != nil {
-		return 0
-	}
-	return v * pageSize
+	return 0
 }
 
 func splitLines(b []byte) [][]byte {
@@ -65,11 +98,4 @@ func splitLines(b []byte) [][]byte {
 		out = append(out, b[start:])
 	}
 	return out
-}
-
-func trimColon(s string) string {
-	for len(s) > 0 && s[len(s)-1] == ':' {
-		s = s[:len(s)-1]
-	}
-	return s
 }

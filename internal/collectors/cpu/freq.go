@@ -19,6 +19,20 @@ type freqInfo struct {
 	epp      models.Opt[string]
 }
 
+// maxScalingCurFreq returns the highest scaling_cur_freq over all policies, in
+// kHz. Reading /proc/cpuinfo (tens of KiB on a many-core host) is only needed
+// when this returns false.
+func maxScalingCurFreq(sysRoot string) (uint64, bool) {
+	policies, _ := filepath.Glob(filepath.Join(sysRoot, "devices/system/cpu/cpufreq", "policy*"))
+	var max uint64
+	for _, p := range policies {
+		if v, ok := readUint(filepath.Join(p, "scaling_cur_freq")); ok && v > max {
+			max = v
+		}
+	}
+	return max, max > 0
+}
+
 // readFreq resolves the current frequency by the order in spec 1.1: the max of
 // every cpufreq policy, then /proc/cpuinfo "cpu MHz", then BogoMIPS.
 func readFreq(sysRoot string, ci cpuInfo) freqInfo {

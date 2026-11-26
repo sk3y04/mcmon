@@ -1,0 +1,40 @@
+ 1 Performance  2 Apps [1;7m 3 Processes [m 4 Services                                               testhost  up 3d 4h 5m  1s 
+[1mName                                      PID State             CPU %        Memory         Disk     GPU %       GPU Mem[m
+└ foot                                     12 sleeping            0.5      80.0 MiB        0 B/s       0.0           0 B
+└ gnome-shell                              10 sleeping            3.5     300.0 MiB        0 B/s      22.0       2.0 GiB
+  └ gnome-helper                           11 running             1.5      50.0 MiB        0 B/s       0.0           0 B
+└ kworker/0:1                              13 running             0.0           0 B        0 B/s       0.0           0 B
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1-4 tabs · t flat/tree · m merged · s sort · x TERM · X KILL · / filter · ? help · q quit

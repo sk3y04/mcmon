@@ -310,3 +310,71 @@ a missing unit returns an error without blocking until the context deadline.
   what §1.12's "two connections" implies.
 - OpenRC directories are `[?]` in the spec and this host runs systemd, so that
   path is implemented but unverified (recorded in VERIFY_ON_HARDWARE).
+
+## Phase 6 — Bubble Tea TUI (Performance, Apps, Processes, Services)
+
+**Built**
+
+- `internal/tui/model.go`: root model with one re-armed waiter per feed
+  (CPU, memory, disk, network, GPU, process table, services), header (tab bar,
+  hostname, uptime, interval), footer (context help, status, warnings), the
+  too-small guard (`< 60×15` ⇒ "terminal too small") and selection tracking by
+  stable key (device key, app id, PID, service id).
+- `keys.go`: `1-4`/`tab`/`shift+tab`, `j/k`/arrows, `pgup/pgdn`, `g/G`, `/`
+  filter (typed buffer, `esc` clears), `s`/`S` sort cycle and reverse, `t`
+  tree/flat, `m` merged subtree stats, `x`/`X` with a `y/n` confirmation,
+  service `u/d/r/e/D` with confirmation, `enter` (app expand / process node /
+  service log drawer), `?` help, `q`/`ctrl+c`.
+- `performance.go`: device list (CPU, memory, every disk, every interface,
+  every GPU with vendor/driver) with current value and a sparkline, plus a
+  detail pane per device kind (per-thread grid, memory composition, disk I/O,
+  interface addresses, GPU clocks/temp/power/fan/PCIe/top processes).
+- `apps.go`, `processes.go`, `services.go`, `table.go`: hand-written tables
+  (no `bubbles/table`) with weight-based column widths, a one-cell gutter,
+  ellipsis truncation through `lipgloss.Width`, a scrolling window that keeps
+  the selection visible, tree indentation, and the service log drawer.
+- `format.go`/`styles.go`: IEC bytes, rates, one-decimal percentages, the
+  §1.10 display-name rule, ANSI-256 severity colours and `NO_COLOR`.
+- `cmd/mcmon`: every domain wired on its own goroutine, services polled at 5 s
+  with `Changes()` support, actions (SIGTERM/SIGKILL, unit verbs, journal tail)
+  executed inside Bubble Tea Cmds, `Registry.Close()` on exit.
+- Tests: model/key tests (tabs, filter, sort, selection stability, confirm,
+  merged stats), golden frames for all four tabs at 120×40 and 80×24, width and
+  height invariants on every frame, terminal-too-small, mixed-rig GPU rows, a
+  real `tea.Program` smoke test with scripted input, plus the frame-generation
+  helper vectors from Appendix C.
+
+**Gate**
+
+```
+gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
+```
+
+**Live verification**
+
+```
+./mcmon --dump-json --interval=1s   (712 589 bytes, valid JSON)
+  cpu 32 logical, util 11 %; memory used 20.7 GB / 67.2 GB; 13 disks; 51 nets;
+  2 GPUs (xe); 956 processes; 5 apps; 277 services
+  warnings: cpu RAPL (root-only), nvidia not compiled in
+./mcmon (pty)  keys 2,3,j,s,4,q -> exit 0, alt-screen and cursor restored
+TUI CPU on this 950-PID host at --interval=1s: 4.62 % of one core
+  (was 12.2 % before the Phase 6 optimisations; target < 5 %)
+```
+
+**Deviations / notes**
+
+- `charm.land/bubbles/v2` is not used: the filter box, key help and scrolling
+  are hand-written (the spec forbids `bubbles/table` anyway, and hand-writing
+  keeps the golden tests deterministic and the dependency set at the pinned
+  minimum). Behaviour matches the Phase 6 key map.
+- `?` toggles a one-line expanded help in the footer rather than a modal.
+- Sparkline width shrinks below 58 columns so the value column stays readable.
+- Performance work needed to meet the CPU budget, all measurement-driven:
+  per-PID timestamps plus `status`/`io` read on alternate ticks (rates stay
+  exact because each PID carries its own elapsed time), the maps walk spread
+  over five ticks, a 30 s cache for the CPU's slow sysfs/cpuinfo fields, a 5 s
+  cache for interface kind/link speed and a 10 s cache for addresses, a PATH
+  search cache in the app matcher (kernel threads and other-user processes were
+  re-stating every PATH entry each second), and cached cmdline/exe/task counts
+  keyed by starttime.
