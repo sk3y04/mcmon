@@ -203,3 +203,51 @@ is `null` until the second sample after a process appears, as specified.
   per-PID percentages from being written twice in one cycle.
 - UMA `vram_used` uses the per-process sum from the previous tick (the registry
   samples devices before processes); one tick of lag is documented in the code.
+
+## Phase 4 — process tree, `.desktop`/cgroup app matching, GPU merge
+
+**Built**
+
+- `internal/collectors/process`: `/proc/<pid>/stat` anchored on the first `(` and
+  the last `)` (fixture `4242 (a b) c)` → comm `a b) c`), state decoding, starttime
+  PID-reuse guard, `status` hybrid PSS (`RssAnon + RssShmem + RssFile/share` with
+  a 5 s size-weighted harmonic-mean maps cache) and `statm` fallback, `io`
+  read/write deltas, `cmdline` NUL split, `exe` readlink, task counts, children
+  map, sharded worker pool (`min(4, GOMAXPROCS)`) and `--cpu-scale`.
+- `internal/aggregator/appmatch`: exact-prefix `.desktop` parser (group starts at
+  a line equal to `[Desktop Entry]`, CRLF never matches, last key wins, ignore
+  list), exec resolution with the opaque/transparent/cmdline tables, exception
+  table, argv disambiguation, cgroup v2 matching (recursive `cgroup.procs`,
+  snap-scope id derivation), `gnome-system-monitor-kde` normalisation.
+- `internal/aggregator/build.go`: GPU merge across every device, app matching,
+  `AppStats` per app, and `app_dedupe` detection by comparing the naive vs
+  de-duplicated totals.
+- `cmd/mcmon`: process collector + matcher wired into `--dump-json`; `apps`
+  implies `processes`; `app_dedupe=true` is surfaced in `warnings.apps`.
+
+**Gate**
+
+```
+gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
+```
+
+**Live verification**
+
+```
+--only=processes,apps --interval=1s
+  procs 943  (ls -d /proc/[0-9]* | wc -l = 946, within the ±3 tolerance)
+  apps  5    (codium 5 pids, foot 5, mission-center-AM 1, org.kde.dolphin 1, sonora-AM 1)
+--only=gpu,processes,apps
+  pid 89362 (mango compositor) usage.gpu_mem_bytes = 7176192, merged from the Arc card
+```
+
+**Deviations / notes**
+
+- `process.Options` has no `GPU func()` field: the GPU merge happens once in
+  `aggregator.Build` exactly as spec 3.4 orders it, so the collector stays free
+  of GPU knowledge and there is no double-count risk.
+- `app_dedupe` is reported as a `warnings.apps` entry `app_dedupe=true` rather
+  than a new top-level JSON field, because `models.Dump` is a VERBATIM file and
+  §3.1 does not define that field.
+- `CLK_TCK` is the constant 100 (the Linux userspace ABI on every architecture
+  this project targets; Alpha/MIPS use 1024 and are out of scope).

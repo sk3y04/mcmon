@@ -15,6 +15,8 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/example/mcmon/internal/aggregator"
+	"github.com/example/mcmon/internal/aggregator/appmatch"
 	"github.com/example/mcmon/internal/collectors"
 	"github.com/example/mcmon/internal/collectors/cpu"
 	"github.com/example/mcmon/internal/collectors/disk"
@@ -25,6 +27,7 @@ import (
 	"github.com/example/mcmon/internal/collectors/gpu/nvidia"
 	"github.com/example/mcmon/internal/collectors/memory"
 	"github.com/example/mcmon/internal/collectors/network"
+	"github.com/example/mcmon/internal/collectors/process"
 	"github.com/example/mcmon/internal/models"
 	"github.com/example/mcmon/internal/tui"
 )
@@ -131,6 +134,8 @@ type sources struct {
 	disk    *disk.Collector
 	network *network.Collector
 	gpu     *gpu.Feed
+	proc    *process.Collector
+	matcher *appmatch.Matcher
 }
 
 func newSources(o options) sources {
@@ -148,7 +153,26 @@ func newSources(o options) sources {
 		disk:    disk.New(disk.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		network: network.New(network.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 		gpu:     gpu.NewCollector(reg),
+		proc:    process.New(process.Options{ProcRoot: o.procRoot, CPUScale: o.cpuScale}),
+		matcher: newMatcher(o),
 	}
+}
+
+// newMatcher reads the XDG locations from the environment once.
+func newMatcher(o options) *appmatch.Matcher {
+	var dirs []string
+	if v := os.Getenv("XDG_DATA_DIRS"); v != "" {
+		dirs = strings.Split(v, ":")
+	}
+	return appmatch.NewMatcher(appmatch.Options{
+		ProcRoot: o.procRoot,
+		SysRoot:  o.sysRoot,
+		Home:     os.Getenv("HOME"),
+		DataHome: os.Getenv("XDG_DATA_HOME"),
+		DataDirs: dirs,
+		PathEnv:  os.Getenv("PATH"),
+		UID:      os.Getuid(),
+	})
 }
 
 func fail(err error) {
@@ -193,6 +217,10 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		_, _ = src.gpu.Collect(ctx, time.Now())
 		addWarnings("gpu", src.gpu.TakeWarnings())
 	}
+	if domains.has("processes") {
+		_, _ = src.proc.Collect(ctx, time.Now())
+		addWarnings("process", src.proc.TakeWarnings())
+	}
 
 	time.Sleep(o.interval)
 
@@ -225,6 +253,24 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		addWarnings("gpu", src.gpu.TakeWarnings())
 		if b := src.gpu.Bindings(); len(b) > 0 {
 			d.Bindings = b
+		}
+	}
+	if domains.has("processes") {
+		procs, err := src.proc.Collect(ctx, time.Now())
+		if err == nil {
+			var matcher *appmatch.Matcher
+			if domains.has("apps") {
+				matcher = src.matcher
+			}
+			table, dedupe := aggregator.Build(procs, d.GPUs, matcher, time.Now())
+			d.Processes = &table
+			if dedupe {
+				warn["apps"] = append(warn["apps"], "app_dedupe=true")
+			}
+		}
+		addWarnings("process", src.proc.TakeWarnings())
+		if domains.has("apps") {
+			addWarnings("apps", src.matcher.TakeWarnings())
 		}
 	}
 	if len(warn) > 0 {

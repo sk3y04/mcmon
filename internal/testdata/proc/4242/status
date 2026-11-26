@@ -1,0 +1,9 @@
+Name:	a b) c
+State:	S (sleeping)
+Pid:	4242
+PPid:	1
+Threads:	2
+RssAnon:	  102400 kB
+RssFile:	   40960 kB
+RssShmem:	       0 kB
+VmSwap:	    1024 kB
