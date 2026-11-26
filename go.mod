@@ -6,6 +6,7 @@ require (
 	charm.land/bubbletea/v2 v2.2.0
 	charm.land/lipgloss/v2 v2.1.1
 	github.com/NVIDIA/go-nvml v0.13.4-1
+	github.com/godbus/dbus/v5 v5.2.4
 	golang.org/x/sys v0.50.0
 )
 

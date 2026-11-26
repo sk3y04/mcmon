@@ -28,6 +28,7 @@ import (
 	"github.com/example/mcmon/internal/collectors/memory"
 	"github.com/example/mcmon/internal/collectors/network"
 	"github.com/example/mcmon/internal/collectors/process"
+	"github.com/example/mcmon/internal/collectors/service"
 	"github.com/example/mcmon/internal/models"
 	"github.com/example/mcmon/internal/tui"
 )
@@ -136,6 +137,7 @@ type sources struct {
 	gpu     *gpu.Feed
 	proc    *process.Collector
 	matcher *appmatch.Matcher
+	svc     service.Collector
 }
 
 func newSources(o options) sources {
@@ -155,7 +157,16 @@ func newSources(o options) sources {
 		gpu:     gpu.NewCollector(reg),
 		proc:    process.New(process.Options{ProcRoot: o.procRoot, CPUScale: o.cpuScale}),
 		matcher: newMatcher(o),
+		svc:     newServiceCollector(o),
 	}
+}
+
+// newServiceCollector connects to systemd (system + session bus) and wires the
+// signal subscriptions; a missing bus degrades to a warning.
+func newServiceCollector(o options) service.Collector {
+	c := service.NewSystemd(service.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot})
+	service.Start(c)
+	return c
 }
 
 // newMatcher reads the XDG locations from the environment once.
@@ -221,6 +232,10 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		_, _ = src.proc.Collect(ctx, time.Now())
 		addWarnings("process", src.proc.TakeWarnings())
 	}
+	if domains.has("services") {
+		_, _ = src.svc.Collect(ctx, time.Now())
+		addWarnings("service", service.TakeWarnings(src.svc))
+	}
 
 	time.Sleep(o.interval)
 
@@ -272,6 +287,24 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		if domains.has("apps") {
 			addWarnings("apps", src.matcher.TakeWarnings())
 		}
+	}
+	if domains.has("services") {
+		svcs, err := src.svc.Collect(ctx, time.Now())
+		if err == nil {
+			// Mission Center shows per-service usage by looking the MainPID up
+			// in the process map and merging its whole subtree.
+			if d.Processes != nil {
+				for i := range svcs {
+					if !svcs[i].PID.OK {
+						continue
+					}
+					u := aggregator.MergedUsage(d.Processes.Procs, svcs[i].PID.V, map[uint32]bool{})
+					svcs[i].Usage = models.Some(u)
+				}
+			}
+			d.Services = svcs
+		}
+		addWarnings("service", service.TakeWarnings(src.svc))
 	}
 	if len(warn) > 0 {
 		d.Warnings = warn
