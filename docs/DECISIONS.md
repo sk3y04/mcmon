@@ -40,3 +40,13 @@ Spec references are to `docs/SPEC.md`.
 | P2-5 | Intel/xe memory is read from `/dev/dri/cardN` (never the render node), opened per sample. Failure or `used == 0` leaves `vram_used` null, emits one `vram_used_from_fdinfo` warning and lets the per-process fix-up fill it. | Spec 1.8 `[?]`: the card node is what Magpie/nvtop open; per-sample open avoids holding a DRM fd across hot-unplug. |
 | P2-6 | `--gpu-proc-every` is accepted and validated but the sweep runs every tick; `--gpu-rescan-idle` is implemented. | Sweep cost measured at ~10-20 ms on this 900-PID host, well inside the budget; the throttle stays available for large hosts. |
 | P2-7 | AMD `encode_decode_shared` is left `false` and the `gfx_target_version` heuristic is not implemented yet. | Spec 1.7 marks the heuristic `[?]`; setting it wrongly would double-count decode. Listed in VERIFY_ON_HARDWARE. |
+
+## Phase 3 (NVIDIA)
+
+| # | Decision | Reason |
+|---|---|---|
+| P3-1 | The NVML surface is a plain-Go interface facade (`nvmlAPI`, `device`) in an untagged file; only `real.go` imports go-nvml. | Lets the whole collector (MIG, UMA, validation, attribution) compile and be tested with the fake in default builds, and keeps `go-nvml` out of every other package. |
+| P3-2 | The stub sets an `absentReason` field instead of defining `AbsentReason()` only in the stub file. | A method declared in one build variant changes registry behaviour and fake-based tests depending on tags; a field on the shared type is stable. |
+| P3-3 | Sample validation tracks the running maximum timestamp within a batch, not just the previous call's value. | NVML can return two samples for one PID in a batch; the stricter rule guarantees one write per PID per cycle. |
+| P3-4 | UMA (Jetson/GB10-class) `vram_used` = Σ per-process memory from the previous tick. | The registry samples devices before processes; one tick of lag is preferable to reordering the global sampling contract. |
+| P3-5 | `UsedGpuMemory == ^uint64(0)` maps to `memory_bytes: null`, never 0. | NVML's sentinel means "not available"; 0 would claim the process uses no VRAM. |

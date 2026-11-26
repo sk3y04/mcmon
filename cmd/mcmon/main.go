@@ -140,7 +140,7 @@ func newSources(o options) sources {
 	}),
 		amd.NewWithOptions(amd.Options{SysRoot: o.sysRoot}),
 		intel.NewWithOptions(intel.Options{SysRoot: o.sysRoot}),
-		nvidia.New(),
+		nvidia.NewWithOptions(nvidia.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 	)
 	return sources{
 		cpu:     cpu.New(cpu.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),

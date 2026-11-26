@@ -139,3 +139,18 @@ fresh one after a driver/kernel upgrade):
    (as root) must make the device disappear from `gpus` without a panic.
 6. With `perf_event_paranoid` ≤ 1, optionally compare the sysfs clock against
    the `xe_0000_43_00_0` PMU `gt-actual-frequency` event.
+## Addendum — NVML parity (Phase 3)
+
+Measured on this host with `go build -tags nvml` and
+`LD_PRELOAD=/usr/lib64/libnvidia-ml.so.1`:
+
+```
+mcmon:      util 22 %  vram 1826684928 B  temp 40 C  power 36.016 W  fan 50 %  clock 210/2100 MHz  8 procs
+nvidia-smi: util 22 %  vram 1743 MiB      temp 40 C  power 36.02 W   fan 50 %  clock 210 MHz
+```
+
+The tagged test binary needs the same preprocessing on `-fno-plt` toolchains:
+
+```sh
+LD_PRELOAD=/usr/lib64/libnvidia-ml.so.1 go test -tags nvml ./internal/collectors/gpu/nvidia/
+```
