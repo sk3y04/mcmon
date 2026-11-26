@@ -1,0 +1,24 @@
+ 1 Performance  2 Apps  3 Processes [1;7m 4 Services [m      testhost  up 3d 4h 5m  1s 
+[1mName                    State     PID User   Enabl… CPU %  Memory Description   [m
+app-gnome-shell@autost… running    10 anima  yes      5.0 350.0 … —             
+cron.service            disabled    — —      no       0.0     0 B Periodic Comm…
+sshd.service            running   812 —      yes      0.0     0 B OpenSSH Daemon
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1-4 tabs · enter logs · u start · d stop · r restart · e enable · D disable · /…

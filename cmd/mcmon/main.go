@@ -10,6 +10,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -320,18 +321,179 @@ func readTrim(path string) string {
 	return strings.TrimSpace(string(b))
 }
 
-// runTUI starts the interactive interface. Phase 1 only feeds the CPU domain;
-// Phase 6 extends it with every domain.
+// runTUI starts the interactive interface with one goroutine per domain.
 func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
-	f := tui.Feeds{CPU: make(chan collectors.Update[models.CPUSnapshot], 1)}
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		collectors.Run[models.CPUSnapshot](ctx, src.cpu, o.interval, f.CPU)
-	}()
-	if _, err := tea.NewProgram(tui.New(f), tea.WithContext(ctx)).Run(); err != nil {
+	f := tui.Feeds{}
+	if domains.has("cpu") {
+		f.CPU = make(chan collectors.Update[models.CPUSnapshot], 1)
+	}
+	if domains.has("memory") {
+		f.Mem = make(chan collectors.Update[models.MemorySnapshot], 1)
+	}
+	if domains.has("disk") {
+		f.Disk = make(chan collectors.Update[[]models.DiskSnapshot], 1)
+	}
+	if domains.has("network") {
+		f.Net = make(chan collectors.Update[[]models.NetSnapshot], 1)
+	}
+	if domains.has("gpu") {
+		f.GPU = make(chan collectors.Update[[]models.GPUSnapshot], 1)
+	}
+	if domains.has("processes") {
+		f.Proc = make(chan collectors.Update[models.ProcessTable], 1)
+	}
+	if domains.has("services") {
+		f.Svc = make(chan collectors.Update[[]models.Service], 1)
+	}
+
+	// The GPU store lets the process table reuse the newest GPU snapshot
+	// without sampling NVML twice.
+	store := &gpuStore{feed: src.gpu}
+	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher, apps: domains.has("apps")}
+
+	start := func(fn func()) {
+		go fn()
+	}
+	if f.CPU != nil {
+		start(func() { collectors.Run[models.CPUSnapshot](ctx, src.cpu, o.interval, f.CPU) })
+	}
+	if f.Mem != nil {
+		start(func() { collectors.Run[models.MemorySnapshot](ctx, src.memory, o.interval, f.Mem) })
+	}
+	if f.Disk != nil {
+		start(func() { collectors.Run[[]models.DiskSnapshot](ctx, src.disk, o.interval, f.Disk) })
+	}
+	if f.Net != nil {
+		start(func() { collectors.Run[[]models.NetSnapshot](ctx, src.network, o.interval, f.Net) })
+	}
+	if f.GPU != nil {
+		start(func() { collectors.Run[[]models.GPUSnapshot](ctx, store, o.interval, f.GPU) })
+	}
+	if f.Proc != nil {
+		start(func() { collectors.Run[models.ProcessTable](ctx, table, o.interval, f.Proc) })
+	}
+	if f.Svc != nil {
+		start(func() { runServices(ctx, src.svc, f.Svc) })
+	}
+
+	actions := tui.Actions{
+		Kill: func(pid uint32, sig string) error {
+			s := syscall.SIGTERM
+			if sig == "KILL" {
+				s = syscall.SIGKILL
+			}
+			return syscall.Kill(int(pid), s)
+		},
+		Service: func(svc models.Service, action string) error {
+			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+			defer cancel()
+			return src.svc.Do(ctx, svc, service.Action(action))
+		},
+		Logs: func(svc models.Service) ([]string, error) {
+			ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+			defer cancel()
+			return src.svc.Logs(ctx, svc, 5)
+		},
+	}
+
+	model := tui.New(tui.Options{Feeds: f, Actions: actions,
+		Hostname: readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")), Interval: o.interval})
+	if _, err := tea.NewProgram(model, tea.WithContext(ctx)).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
-	<-done
+	// Give the collectors a moment to observe cancellation, then close NVML.
+	select {
+	case <-ctx.Done():
+	case <-time.After(2 * time.Second):
+	}
+	src.gpu.Registry().Close()
+}
+
+// gpuStore publishes the newest GPU snapshot for the process table.
+type gpuStore struct {
+	feed *gpu.Feed
+	ptr  atomic.Pointer[[]models.GPUSnapshot]
+}
+
+func (g *gpuStore) Name() string { return "gpu" }
+
+func (g *gpuStore) Collect(ctx context.Context, now time.Time) ([]models.GPUSnapshot, error) {
+	snaps, err := g.feed.Collect(ctx, now)
+	if err == nil {
+		g.ptr.Store(&snaps)
+	}
+	return snaps, err
+}
+
+func (g *gpuStore) TakeWarnings() []string { return g.feed.TakeWarnings() }
+
+// processTable merges the process collector with the newest GPU snapshot and
+// the app matcher, producing models.ProcessTable for the TUI.
+type processTable struct {
+	proc    *process.Collector
+	gpu     *gpuStore
+	matcher *appmatch.Matcher
+	apps    bool
+}
+
+func (*processTable) Name() string { return "processes" }
+
+func (p *processTable) Collect(ctx context.Context, now time.Time) (models.ProcessTable, error) {
+	procs, err := p.proc.Collect(ctx, now)
+	var gpus []models.GPUSnapshot
+	if p.gpu != nil {
+		if v := p.gpu.ptr.Load(); v != nil {
+			gpus = *v
+		}
+	}
+	var m *appmatch.Matcher
+	if p.apps {
+		m = p.matcher
+	}
+	table, _ := aggregator.Build(procs, gpus, m, now)
+	return table, err
+}
+
+func (p *processTable) TakeWarnings() []string { return p.proc.TakeWarnings() }
+
+// runServices polls every 5 s and refreshes immediately when a signal asks for
+// it. It never blocks the consumer (latest-wins, capacity-1 channel).
+func runServices(ctx context.Context, c service.Collector, out chan collectors.Update[[]models.Service]) {
+	emit := func(seq *uint64) {
+		now := time.Now()
+		snaps, err := c.Collect(ctx, now)
+		if ctx.Err() != nil {
+			return
+		}
+		*seq++
+		u := collectors.Update[[]models.Service]{Name: c.Name(), Snap: snaps, Err: err,
+			Seq: *seq, At: now, Warnings: service.TakeWarnings(c)}
+		select {
+		case out <- u:
+		default:
+			select {
+			case <-out:
+			default:
+			}
+			select {
+			case out <- u:
+			default:
+			}
+		}
+	}
+	var seq uint64
+	emit(&seq)
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+			emit(&seq)
+		case <-c.Changes():
+			emit(&seq)
+		}
+	}
 }

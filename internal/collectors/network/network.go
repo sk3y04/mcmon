@@ -25,6 +25,11 @@ type Options struct {
 type Collector struct {
 	procRoot, sysRoot string
 	prev              map[string]counters
+	addrs             map[string][]string
+	addrsAt           time.Time
+	kinds             map[string]string
+	speeds            map[string]models.Opt[uint64]
+	staticAt          time.Time
 	prevAt            time.Time
 	primed            bool
 	warnings          []string
@@ -39,7 +44,9 @@ func New(o Options) *Collector {
 	if sys == "" {
 		sys = "/sys"
 	}
-	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]counters{}}
+	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]counters{},
+		addrs: map[string][]string{}, kinds: map[string]string{},
+		speeds: map[string]models.Opt[uint64]{}}
 }
 
 func (*Collector) Name() string { return "network" }
@@ -70,6 +77,11 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 	next := make(map[string]counters, len(ents))
 	out := make([]models.NetSnapshot, 0, len(ents))
 	live := c.sysRoot == "/sys"
+	// Addresses change rarely (DHCP, VPN up/down); refreshing them every tick
+	// costs a netlink round-trip per interface.
+	refreshAddrs := live && (c.addrsAt.IsZero() || now.Sub(c.addrsAt) >= 10*time.Second)
+	// Interface kind (several stat calls) and link speed change rarely.
+	refreshStatic := c.staticAt.IsZero() || now.Sub(c.staticAt) >= 5*time.Second
 	for _, e := range ents {
 		if ctx.Err() != nil {
 			break
@@ -83,31 +95,58 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSna
 			continue
 		}
 		next[name] = cur
+		if refreshStatic {
+			c.kinds[name] = kindOf(c.sysRoot, name)
+			if mbps, ok := readInt(filepath.Join(dir, name, "speed")); ok && mbps > 0 {
+				c.speeds[name] = models.Some(uint64(mbps) * 1_000_000 / 8)
+			} else {
+				c.speeds[name] = models.None[uint64]()
+			}
+		}
 		n := models.NetSnapshot{
 			Name:    name,
-			Kind:    kindOf(c.sysRoot, name),
+			Kind:    c.kinds[name],
 			RxTotal: cur.rx,
 			TxTotal: cur.tx,
 		}
+		n.LinkSpeedBps = c.speeds[name]
 		if prev, seen := c.prev[name]; seen && elapsed > 0 {
 			// A counter that went backwards was reset: report 0, re-base.
 			n.RxBps = float64(satSub(cur.rx, prev.rx)) / elapsed
 			n.TxBps = float64(satSub(cur.tx, prev.tx)) / elapsed
 		}
-		if mbps, ok := readInt(filepath.Join(dir, name, "speed")); ok && mbps > 0 {
-			n.LinkSpeedBps = models.Some(uint64(mbps) * 1_000_000 / 8)
-		}
-		if live {
+		if live && refreshAddrs {
 			if iface, err := net.InterfaceByName(name); err == nil {
 				if addrs, err := iface.Addrs(); err == nil {
 					for _, a := range addrs {
-						n.Addrs = append(n.Addrs, a.String())
+						c.addrs[name] = append(c.addrs[name], a.String())
 					}
-					sort.Strings(n.Addrs)
+					sort.Strings(c.addrs[name])
 				}
 			}
 		}
+		if a := c.addrs[name]; len(a) > 0 {
+			n.Addrs = append(n.Addrs, a...)
+		}
 		out = append(out, n)
+	}
+	if refreshStatic {
+		c.staticAt = now
+		for name := range c.kinds {
+			if _, ok := next[name]; !ok {
+				delete(c.kinds, name)
+				delete(c.speeds, name)
+			}
+		}
+	}
+	if refreshAddrs {
+		c.addrsAt = now
+		// Drop addresses of interfaces that disappeared.
+		for name := range c.addrs {
+			if _, ok := next[name]; !ok {
+				delete(c.addrs, name)
+			}
+		}
 	}
 	c.prev, c.prevAt, c.primed = next, now, true
 	sort.Slice(out, func(i, j int) bool { return out[i].Name < out[j].Name })

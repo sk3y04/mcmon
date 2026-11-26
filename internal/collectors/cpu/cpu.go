@@ -28,7 +28,29 @@ type Collector struct {
 	warnings          []string
 	rapl              raplState
 	raplWarned        bool
+	countsAt          time.Time
+	procs, threads    int
+	staticAt          time.Time
+	stat              cpuStatic
 }
+
+// cpuStatic groups the fields that only change on hot-plug/reconfiguration.
+type cpuStatic struct {
+	name                  string
+	sockets               int
+	l1, l2, l3, l4        models.Opt[uint64]
+	base                  models.Opt[float64]
+	governor, driver, epp models.Opt[string]
+	virt                  models.Opt[string]
+	isVM                  bool
+}
+
+// staticInterval bounds how often the slow sysfs tree walks (caches, sockets,
+// cpuinfo) are repeated.
+const staticInterval = 30 * time.Second
+
+// countsInterval bounds how often the process/thread census is refreshed.
+const countsInterval = 5 * time.Second
 
 // New builds a CPU collector.
 func New(o Options) *Collector {
@@ -109,20 +131,39 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		s.PerThreadKernel[i] = t.kern
 	}
 
-	if ci, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
-		info := parseCPUInfo(ci)
-		s.Name = prettyModel(info.model)
-		f := readFreq(c.sysRoot, info)
+	if c.staticAt.IsZero() || now.Sub(c.staticAt) >= staticInterval {
+		c.stat = cpuStatic{}
+		if ci, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
+			info := parseCPUInfo(ci)
+			c.stat.name = prettyModel(info.model)
+			f := readFreq(c.sysRoot, info)
+			c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp = f.base, f.governor, f.driver, f.epp
+			c.stat.virt, c.stat.isVM = virtualization(info, c.procRoot)
+		} else {
+			c.warn("cpu: cpuinfo: %v", err)
+		}
+		c.stat.sockets = readSockets(c.sysRoot)
+		cs := readCaches(c.sysRoot)
+		c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4 = cs.l1, cs.l2, cs.l3, cs.l4
+		c.staticAt = now
+	}
+	// Fast path: cpufreq sysfs answers the frequency question without reading
+	// (and parsing) the whole of /proc/cpuinfo on every tick.
+	if khz, ok := maxScalingCurFreq(c.sysRoot); ok {
+		s.FreqMHz, s.FreqSource = models.Some(float64(khz)/1000), "cpufreq"
+	} else if ci, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
+		f := readFreq(c.sysRoot, parseCPUInfo(ci))
 		s.FreqMHz, s.FreqSource = f.mhz, f.source
-		s.BaseFreqMHz, s.Governor, s.ScalingDriver, s.EPP = f.base, f.governor, f.driver, f.epp
-		s.Virtualization, s.IsVM = virtualization(info, c.procRoot)
 	} else {
 		c.warn("cpu: cpuinfo: %v", err)
 	}
-
-	s.Sockets = readSockets(c.sysRoot)
-	cs := readCaches(c.sysRoot)
-	s.L1Bytes, s.L2Bytes, s.L3Bytes, s.L4Bytes = cs.l1, cs.l2, cs.l3, cs.l4
+	// Governor/driver/EPP still come from the static cache below.
+	s.Governor, s.ScalingDriver, s.EPP = c.stat.governor, c.stat.driver, c.stat.epp
+	s.Name = c.stat.name
+	s.Sockets = c.stat.sockets
+	s.BaseFreqMHz, s.Governor, s.ScalingDriver, s.EPP = c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp
+	s.Virtualization, s.IsVM = c.stat.virt, c.stat.isVM
+	s.L1Bytes, s.L2Bytes, s.L3Bytes, s.L4Bytes = c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4
 	s.TempC = readTemp(c.sysRoot)
 	s.PowerW = c.rapl.power(c.sysRoot, now)
 	if !s.PowerW.OK && !c.raplWarned && hasPackagePowercap(c.sysRoot) {
@@ -130,7 +171,13 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		c.warn("cpu: RAPL energy_uj unreadable (needs root/CAP_SYS_ADMIN); power_w is null")
 	}
 
-	s.Processes, s.Threads = c.countProcs(ctx)
+	// Counting threads walks every /proc/<pid>/task directory; it changes
+	// slowly, so it is refreshed every few ticks while utilisation stays 1 Hz.
+	if c.countsAt.IsZero() || now.Sub(c.countsAt) >= countsInterval {
+		c.procs, c.threads = c.countProcs(ctx)
+		c.countsAt = now
+	}
+	s.Processes, s.Threads = c.procs, c.threads
 	// /proc/sys/fs/file-nr: "<allocated>	<free>	<max>".
 	if v, ok := readFirstUint(filepath.Join(c.procRoot, "sys/fs/file-nr")); ok {
 		s.Handles = models.Some(v)

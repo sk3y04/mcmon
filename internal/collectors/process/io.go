@@ -1,6 +1,6 @@
 package process
 
-import "strconv"
+import "bytes"
 
 // ioInfo is the disk accounting of /proc/<pid>/io.
 type ioInfo struct {
@@ -9,24 +9,26 @@ type ioInfo struct {
 	ok         bool
 }
 
-// parseIO reads read_bytes and write_bytes by line name (never by position, so
-// kernels that add fields keep working).
+// parseIO reads read_bytes and write_bytes by name (never by position, so
+// kernels that add fields keep working), without allocating.
 func parseIO(b []byte) ioInfo {
 	var out ioInfo
-	for _, line := range splitLines(b) {
-		f := fields(line)
-		if len(f) != 2 {
-			continue
+	for len(b) > 0 {
+		var line []byte
+		if i := bytes.IndexByte(b, '\n'); i >= 0 {
+			line, b = b[:i], b[i+1:]
+		} else {
+			line, b = b, nil
 		}
-		v, err := strconv.ParseUint(f[1], 10, 64)
-		if err != nil {
-			continue
-		}
-		switch trimColon(f[0]) {
-		case "read_bytes":
-			out.readBytes, out.ok = v, true
-		case "write_bytes":
-			out.writeBytes, out.ok = v, true
+		switch {
+		case bytes.HasPrefix(line, []byte("read_bytes:")):
+			if v, ok := statusValue(line); ok {
+				out.readBytes, out.ok = v, true
+			}
+		case bytes.HasPrefix(line, []byte("write_bytes:")):
+			if v, ok := statusValue(line); ok {
+				out.writeBytes, out.ok = v, true
+			}
 		}
 	}
 	return out

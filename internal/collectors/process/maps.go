@@ -42,42 +42,70 @@ func parseMaps(b []byte) []mapping {
 	return out
 }
 
-// mapsCache caches the per-PID file-share divisor of the hybrid PSS formula.
-// It is refreshed at most every mapsRefreshInterval because the maps walk reads
-// every process.
+const (
+	// mapsRefreshInterval is the spec's MAPS_REFRESH_INTERVAL: every PID's maps
+	// are re-read at least this often.
+	mapsRefreshInterval = 5 * time.Second
+	// mapsShards spreads that walk over ticks: one shard per tick, so a full
+	// rotation takes mapsRefreshInterval. Reading every map on every tick costs
+	// more than the rest of the collector combined on a 1000-PID host.
+	mapsShards = 5
+)
+
+// mapsCache keeps the per-PID mappings and the derived share divisors.
 type mapsCache struct {
 	at    time.Time
+	maps  map[uint32][]mapping
 	share map[uint32]float64
+	shard int
 }
 
-const mapsRefreshInterval = 5 * time.Second
-
-// refresh recomputes the cache when it is older than the refresh interval.
+// refreshMaps advances the rolling maps walk.
 func (c *Collector) refreshMaps(ctx context.Context, now time.Time, pids []uint32) {
-	if !c.share.at.IsZero() && now.Sub(c.share.at) < mapsRefreshInterval {
+	if c.share.maps == nil {
+		c.share = mapsCache{maps: map[uint32][]mapping{}, share: map[uint32]float64{}}
+		for i := 0; i < mapsShards; i++ {
+			c.scanShard(ctx, pids, i)
+		}
+		c.recomputeShares(pids)
+		c.share.at = now
 		return
 	}
-	c.share = mapsCache{at: now, share: scanShares(ctx, c.procRoot, pids)}
+	if now.Sub(c.share.at) < mapsRefreshInterval/mapsShards {
+		return
+	}
+	c.scanShard(ctx, pids, c.share.shard)
+	c.share.shard = (c.share.shard + 1) % mapsShards
+	c.recomputeShares(pids)
+	c.share.at = now
 }
 
-// scanShares computes, for every PID, the size-weighted harmonic mean number of
-// processes sharing its file-backed mappings (spec 1.10), never below 1.
-func scanShares(ctx context.Context, procRoot string, pids []uint32) map[uint32]float64 {
-	perPID := make(map[uint32][]mapping, len(pids))
-	pathPIDs := make(map[string]int, 4096)
-	for _, pid := range pids {
+// scanShard reads the maps of the PIDs at positions shard, shard+5, ...
+func (c *Collector) scanShard(ctx context.Context, pids []uint32, shard int) {
+	for i := shard; i < len(pids); i += mapsShards {
 		if ctx.Err() != nil {
-			break
+			return
 		}
-		b, err := os.ReadFile(filepath.Join(procRoot, strconv.FormatUint(uint64(pid), 10), "maps"))
+		pid := pids[i]
+		b, err := os.ReadFile(filepath.Join(c.procRoot, strconv.FormatUint(uint64(pid), 10), "maps"))
 		if err != nil {
+			delete(c.share.maps, pid)
 			continue
 		}
-		maps := parseMaps(b)
-		if len(maps) == 0 {
+		m := parseMaps(b)
+		if len(m) == 0 {
+			delete(c.share.maps, pid)
 			continue
 		}
-		perPID[pid] = maps
+		c.share.maps[pid] = m
+	}
+}
+
+// recomputeShares derives the size-weighted harmonic mean share per PID from the
+// cached mappings and drops PIDs that no longer exist.
+func (c *Collector) recomputeShares(pids []uint32) {
+	pathPIDs := make(map[string]int, 4096)
+	for _, maps := range c.share.maps {
 		seen := make(map[string]bool, len(maps))
 		for _, m := range maps {
 			if !seen[m.path] {
@@ -86,26 +114,45 @@ func scanShares(ctx context.Context, procRoot string, pids []uint32) map[uint32]
 			}
 		}
 	}
-	out := make(map[uint32]float64, len(perPID))
-	for pid, maps := range perPID {
+	alive := make(map[uint32]bool, len(pids))
+	for _, pid := range pids {
+		alive[pid] = true
+	}
+	share := make(map[uint32]float64, len(c.share.maps))
+	for pid, maps := range c.share.maps {
+		if !alive[pid] {
+			delete(c.share.maps, pid)
+			continue
+		}
 		var total, denom float64
 		for _, m := range maps {
-			share := pathPIDs[m.path]
-			if share < 1 {
-				share = 1
+			n := pathPIDs[m.path]
+			if n < 1 {
+				n = 1
 			}
 			total += float64(m.size)
-			denom += float64(m.size) / float64(share)
+			denom += float64(m.size) / float64(n)
 		}
 		if denom <= 0 {
-			out[pid] = 1
+			share[pid] = 1
 			continue
 		}
 		s := total / denom
 		if s < 1 {
 			s = 1
 		}
-		out[pid] = s
+		share[pid] = s
 	}
-	return out
+	c.share.share = share
+}
+
+// scanShares is the one-pass variant used by tests.
+func scanShares(ctx context.Context, procRoot string, pids []uint32) map[uint32]float64 {
+	c := &Collector{procRoot: procRoot}
+	c.share = mapsCache{maps: map[uint32][]mapping{}, share: map[uint32]float64{}}
+	for i := 0; i < mapsShards; i++ {
+		c.scanShard(ctx, pids, i)
+	}
+	c.recomputeShares(pids)
+	return c.share.share
 }

@@ -27,12 +27,16 @@ type Options struct {
 type Matcher struct {
 	opts Options
 
-	apps     []DesktopApp
-	byID     map[string]DesktopApp
-	byExec   map[string][]DesktopApp
-	byBase   map[string][]DesktopApp
-	loadedAt time.Time
-	warnings []string
+	apps   []DesktopApp
+	byID   map[string]DesktopApp
+	byExec map[string][]DesktopApp
+	byBase map[string][]DesktopApp
+	// pathCache memoises the PATH search per process name. Kernel threads and
+	// other-user processes (exe unreadable) would otherwise stat every PATH
+	// directory on every refresh.
+	pathCache map[string]string
+	loadedAt  time.Time
+	warnings  []string
 }
 
 // NewMatcher builds a matcher and loads the installed apps.
@@ -53,7 +57,8 @@ func NewMatcher(o Options) *Matcher {
 		o.PathEnv = os.Getenv("PATH")
 	}
 	m := &Matcher{opts: o, byID: map[string]DesktopApp{},
-		byExec: map[string][]DesktopApp{}, byBase: map[string][]DesktopApp{}}
+		byExec: map[string][]DesktopApp{}, byBase: map[string][]DesktopApp{},
+		pathCache: map[string]string{}}
 	m.Reload()
 	return m
 }
@@ -82,7 +87,25 @@ func (m *Matcher) Reload() {
 		base := filepath.Base(a.Command)
 		m.byBase[base] = append(m.byBase[base], a)
 	}
+	m.pathCache = map[string]string{}
 	m.loadedAt = time.Now()
+}
+
+// searchName resolves a bare process name once and remembers the verdict.
+func (m *Matcher) searchName(name string) (string, bool) {
+	if v, ok := m.pathCache[name]; ok {
+		return v, v != ""
+	}
+	v, ok := SearchPath(name, m.opts.PathEnv)
+	if len(m.pathCache) > 8192 {
+		m.pathCache = map[string]string{}
+	}
+	if !ok {
+		m.pathCache[name] = ""
+		return "", false
+	}
+	m.pathCache[name] = v
+	return v, true
 }
 
 // Apps returns the installed apps (for tests and the TUI).
@@ -129,11 +152,13 @@ func (m *Matcher) Match(procs map[uint32]*models.Process) []models.App {
 		}
 	}
 	exeApps := map[string][]uint32{}
+	// Thousands of processes share a handful of executables: cache the lookup.
+	cache := map[string]string{}
 	for pid, p := range procs {
 		if claimed[pid] {
 			continue
 		}
-		id, ok := m.matchProcess(p)
+		id, ok := m.matchProcess(p, cache)
 		if !ok {
 			continue
 		}
@@ -166,14 +191,20 @@ func (m *Matcher) Match(procs map[uint32]*models.Process) []models.App {
 	return out
 }
 
+// ambiguous marks an executable that resolves to several apps and therefore
+// needs argv disambiguation on every process.
+const ambiguous = "\x00ambiguous"
+
 // matchProcess returns the installed app id for one process (spec 1.11 step 2).
-func (m *Matcher) matchProcess(p *models.Process) (string, bool) {
+// cache maps an executable path to its resolved id — or to "" when it matches
+// nothing — so a 1000-process table does the string work once per executable.
+func (m *Matcher) matchProcess(p *models.Process, cache map[string]string) (string, bool) {
 	exe := p.Exe
 	if exe == "" {
-		if resolved, ok := SearchPath(p.Name, m.opts.PathEnv); ok {
+		if resolved, ok := m.searchName(p.Name); ok {
 			exe = resolved
 		} else if repl, ok := execExceptions[p.Name]; ok {
-			if resolved, ok := SearchPath(repl, m.opts.PathEnv); ok {
+			if resolved, ok := m.searchName(repl); ok {
 				exe = resolved
 			}
 		}
@@ -181,15 +212,36 @@ func (m *Matcher) matchProcess(p *models.Process) (string, bool) {
 	if exe == "" {
 		return "", false
 	}
-	if cands := m.byExec[exe]; len(cands) > 0 {
-		if len(cands) == 1 {
+
+	if id, ok := cache[exe]; ok {
+		switch id {
+		case "":
+			// known: no direct executable hit, fall through to exceptions
+		case ambiguous:
+			if app, ok := argvDisambiguate(m.byExec[exe], p.Cmd); ok {
+				return app.ID, true
+			}
+			return "", false
+		default:
+			return id, true
+		}
+	} else {
+		cands := m.byExec[exe]
+		switch len(cands) {
+		case 1:
+			cache[exe] = cands[0].ID
 			return cands[0].ID, true
+		case 0:
+			cache[exe] = ""
+		default:
+			cache[exe] = ambiguous
+			if app, ok := argvDisambiguate(cands, p.Cmd); ok {
+				return app.ID, true
+			}
+			return "", false // a direct hit stops here, even when ambiguous
 		}
-		if app, ok := argvDisambiguate(cands, p.Cmd); ok {
-			return app.ID, true
-		}
-		return "", false // a direct hit stops here, even when ambiguous
 	}
+
 	base := filepath.Base(exe)
 	if repl, ok := execExceptions[base]; ok {
 		cands := m.byBase[repl]
