@@ -61,3 +61,13 @@ Spec references are to `docs/SPEC.md`.
 | P4-4 | `maps` is scanned sequentially while `stat`/`status`/`io` are sharded. | The maps walk runs at most every 5 s and is dominated by file I/O; sharding it added complexity without measurable gain on the 950-PID reference host. |
 | P4-5 | A `.desktop` entry requires `Type=Application` (missing Type is rejected). | Spec 1.11: "Type= value (trimmed) is not Application" — an absent key cannot equal Application. |
 | P4-6 | `argvDisambiguate` scores zero-requirement candidates at 0, so a single such candidate wins when nothing else qualifies. | Matches the upstream vectors: `Exec=firefox %u` must match a bare `firefox` cmdline. |
+
+## Phase 5 (services)
+
+| # | Decision | Reason |
+|---|---|---|
+| P5-1 | The system bus is the primary connection; the session bus is added best-effort. With both unreachable the collector reports empty + warnings (or OpenRC when runlevels exist). | §1.12 wants system and user units ("two connections"); a missing system bus must still exit 0. |
+| P5-2 | `Start()` and `TakeWarnings()` are package-level helpers that type-assert, not methods on `service.Collector`. | `internal/collectors/service/service.go` is VERBATIM and fixes the interface shape. |
+| P5-3 | A full refresh reads properties (`GetAll` on Unit + Service) only for units that are not already cached; existing units are updated from `PropertiesChanged` signals. | Avoids ~280 D-Bus round-trips every 5 s while keeping new units complete. |
+| P5-4 | `Logs` caps the line count at 5 even when the caller asks for more, and treats partial output with a non-zero `journalctl` exit as success. | Spec says at most 5 lines; journalctl exits non-zero when the journal is rotated or has warnings but still prints usable lines. |
+| P5-5 | OpenRC support is minimal and unverified on this host. | Spec marks the state directories `[?]`; the systemd path must not be destabilised for an untestable fallback. |

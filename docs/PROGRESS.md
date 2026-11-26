@@ -251,3 +251,62 @@ gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
   §3.1 does not define that field.
 - `CLK_TCK` is the constant 100 (the Linux userspace ABI on every architecture
   this project targets; Alpha/MIPS use 1024 and are out of scope).
+
+## Phase 5 — systemd services collector (D-Bus)
+
+**Built**
+
+- `service/hash.go`: `ServiceID` = FNV-1a 64 over `scope + "\x00" + object path`
+  (`[D]` for Magpie's ahash), so system and user units with the same path differ.
+- `service/systemd.go`: `systemdAPI` interface + the listing algorithm —
+  `Subscribe` (failure ⇒ every collect is a full refresh plus one warning),
+  `ListUnitFiles` keyed by basename with `@` removed, `ListUnitsByNames` with the
+  `ListUnits` fallback, `.service`/`.socket`/`.mount` filter, `not-found` dropped,
+  `enabled` only for `state == "enabled"`, `running`/`failed` from
+  `ActiveState`, `MainPID`/`User`/`Group` from properties, signal-driven updates
+  and removal of units that disappear.
+- `service/real.go`: godbus binding (system then session bus, name-owner check,
+  match rules for `UnitFilesChanged`/`Reloading` and per-unit
+  `PropertiesChanged`, action calls with `dbus.FlagAllowInteractiveAuthorization`,
+  polkit errors mapped to `ErrPermission`).
+- `service/logs.go`: `journalctl -u <unit> -b -n ≤5 -o cat --no-pager` (+`--user`)
+  with a 2 s timeout and one warning when the binary is missing.
+- `service/openrc.go`: minimal OpenRC fallback (`/etc/runlevels`, `/run/openrc`)
+  used only when systemd is absent and runlevels exist — `[?]`, unverified.
+- `service/systemd_test.go`: fake-bus scenarios A–E, reload, unit removal,
+  every non-enabled state, action mapping; `live_test.go` for the real bus.
+- `cmd/mcmon`: services wired into `--dump-json`, with per-service usage from the
+  `MainPID` subtree when the process domain is present.
+
+**Gate**
+
+```
+gofmt: clean / vet: clean / build: ok / CGO_ENABLED=0 build: ok / test -race: ok
+```
+
+**Live verification**
+
+```
+--only=services
+  277 units (223 system + 54 user)
+  running .service units: 48   (systemctl list-units --type=service --state=active = 44;
+                                difference: transient units without unit files)
+  sshd.service pid 2195        (systemctl show -p MainPID --value sshd.service = 2195)
+DBUS_SYSTEM_BUS_ADDRESS=unix:path=/nonexistent DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent
+  exit 0, services [], warnings: "systemd: system bus: dial unix /nonexistent: ...",
+  "systemd: session bus: ...", "services: unavailable (no systemd bus, no OpenRC)"
+Live test: unique ids, a stable row count across two collects, sshd logs ≤ 5 lines,
+a missing unit returns an error without blocking until the context deadline.
+```
+
+**Deviations / notes**
+
+- `service.Collector` is a VERBATIM interface without `TakeWarnings`/`Start`, so
+  the package exposes `Start(c)` and `TakeWarnings(c)` helpers that type-assert.
+- The system bus is the required connection; the session bus is best-effort (user
+  units are listed when it is reachable). With **both** addresses broken the
+  domain degrades to an empty list plus warnings, as required; a broken system
+  bus alone on a host with a live session bus still lists user units, which is
+  what §1.12's "two connections" implies.
+- OpenRC directories are `[?]` in the spec and this host runs systemd, so that
+  path is implemented but unverified (recorded in VERIFY_ON_HARDWARE).
