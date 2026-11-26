@@ -50,3 +50,14 @@ Spec references are to `docs/SPEC.md`.
 | P3-3 | Sample validation tracks the running maximum timestamp within a batch, not just the previous call's value. | NVML can return two samples for one PID in a batch; the stricter rule guarantees one write per PID per cycle. |
 | P3-4 | UMA (Jetson/GB10-class) `vram_used` = Σ per-process memory from the previous tick. | The registry samples devices before processes; one tick of lag is preferable to reordering the global sampling contract. |
 | P3-5 | `UsedGpuMemory == ^uint64(0)` maps to `memory_bytes: null`, never 0. | NVML's sentinel means "not available"; 0 would claim the process uses no VRAM. |
+
+## Phase 4 (processes and apps)
+
+| # | Decision | Reason |
+|---|---|---|
+| P4-1 | `process.Options` omits the spec's `GPU func()` field; `aggregator.Build` performs the GPU merge. | Spec 3.4 defines the merge order inside Build; keeping it in one place avoids double counting and keeps the collector free of GPU types. |
+| P4-2 | `app_dedupe` is emitted as `warnings.apps: ["app_dedupe=true"]`. | `models/dump.go` is VERBATIM and has no such field; the acceptance test greps for the string. |
+| P4-3 | `CLK_TCK` is 100 (constant). | Correct for x86_64/arm64/riscv64/loongarch64; reading sysconf would need cgo. |
+| P4-4 | `maps` is scanned sequentially while `stat`/`status`/`io` are sharded. | The maps walk runs at most every 5 s and is dominated by file I/O; sharding it added complexity without measurable gain on the 950-PID reference host. |
+| P4-5 | A `.desktop` entry requires `Type=Application` (missing Type is rejected). | Spec 1.11: "Type= value (trimmed) is not Application" — an absent key cannot equal Application. |
+| P4-6 | `argvDisambiguate` scores zero-requirement candidates at 0, so a single such candidate wins when nothing else qualifies. | Matches the upstream vectors: `Exec=firefox %u` must match a bare `firefox` cmdline. |
