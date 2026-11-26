@@ -1,0 +1,4 @@
+model name	: AMD Ryzen 9 7950X 16-Core Processor (R)
+flags		: fpu vmx svm hypervisor
+cpu MHz		: 3600.000
+BogoMIPS	: 7186.00

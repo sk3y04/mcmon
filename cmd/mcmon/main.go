@@ -1,34 +1,230 @@
+// Command mcmon is a system monitor: a Bubble Tea TUI plus a JSON dump mode.
 package main
 
 import (
 	"context"
+	"encoding/json"
+	"flag"
 	"fmt"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/example/mcmon/internal/collectors"
+	"github.com/example/mcmon/internal/collectors/cpu"
+	"github.com/example/mcmon/internal/collectors/disk"
+	"github.com/example/mcmon/internal/collectors/memory"
+	"github.com/example/mcmon/internal/collectors/network"
 	"github.com/example/mcmon/internal/models"
 	"github.com/example/mcmon/internal/tui"
 )
 
-type nopCPU struct{}
+const version = "0.1.0"
 
-func (nopCPU) Name() string { return "cpu" }
-func (nopCPU) Collect(context.Context, time.Time) (models.CPUSnapshot, error) {
-	return models.CPUSnapshot{}, nil
+// domainSet parses --only.
+type domainSet map[string]bool
+
+var allDomains = []string{"cpu", "memory", "disk", "network", "gpu", "processes", "apps", "services"}
+
+func (d domainSet) has(name string) bool { return d[name] }
+
+func parseOnly(s string) (domainSet, error) {
+	out := domainSet{}
+	if strings.TrimSpace(s) == "" {
+		for _, n := range allDomains {
+			out[n] = true
+		}
+		return out, nil
+	}
+	for _, part := range strings.Split(s, ",") {
+		name := strings.TrimSpace(part)
+		if name == "" {
+			continue
+		}
+		switch name {
+		case "cpu", "memory", "disk", "network", "gpu", "processes", "apps", "services":
+			out[name] = true
+			// apps are derived from processes: asking for apps implies both.
+			if name == "apps" {
+				out["processes"] = true
+			}
+		default:
+			return nil, fmt.Errorf("unknown domain %q", name)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("--only selected no domain")
+	}
+	return out, nil
+}
+
+type options struct {
+	dumpJSON bool
+	only     string
+	interval time.Duration
+	procRoot string
+	sysRoot  string
+	cpuScale string
+	gpuEvery int
+	gpuIdle  int
+	showVer  bool
 }
 
 func main() {
+	var o options
+	flag.BoolVar(&o.dumpJSON, "dump-json", false, "take two samples --interval apart, print the second as JSON and exit")
+	flag.StringVar(&o.only, "only", "", "comma-separated domains: cpu,memory,disk,network,gpu,processes,apps,services")
+	flag.DurationVar(&o.interval, "interval", time.Second, "sampling interval")
+	flag.StringVar(&o.procRoot, "proc-root", "/proc", "proc filesystem root")
+	flag.StringVar(&o.sysRoot, "sys-root", "/sys", "sys filesystem root")
+	flag.StringVar(&o.cpuScale, "cpu-scale", "machine", "process CPU normalisation: machine|core")
+	flag.IntVar(&o.gpuEvery, "gpu-proc-every", 1, "run the DRM fdinfo process sweep every N ticks")
+	flag.IntVar(&o.gpuIdle, "gpu-rescan-idle", 3, "rescan PIDs without DRM fds every N sweeps")
+	flag.BoolVar(&o.showVer, "version", false, "print version and exit")
+	flag.Parse()
+
+	if o.showVer {
+		fmt.Println("mcmon", version)
+		return
+	}
+	if o.interval <= 0 {
+		o.interval = time.Second
+	}
+	domains, err := parseOnly(o.only)
+	if err != nil {
+		fail(err)
+	}
+	if o.cpuScale != "machine" && o.cpuScale != "core" {
+		fail(fmt.Errorf("--cpu-scale must be machine or core"))
+	}
+
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	src := newSources(o)
+
+	if o.dumpJSON {
+		d := dumpOnce(ctx, src, domains, o)
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(d); err != nil {
+			fail(err)
+		}
+		return
+	}
+	runTUI(ctx, src, domains, o)
+}
+
+type sources struct {
+	cpu     *cpu.Collector
+	memory  *memory.Collector
+	disk    *disk.Collector
+	network *network.Collector
+}
+
+func newSources(o options) sources {
+	return sources{
+		cpu:     cpu.New(cpu.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
+		memory:  memory.New(memory.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
+		disk:    disk.New(disk.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
+		network: network.New(network.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
+	}
+}
+
+func fail(err error) {
+	fmt.Fprintln(os.Stderr, "mcmon:", err)
+	os.Exit(1)
+}
+
+// dumpOnce samples every enabled domain twice, one interval apart, and keeps
+// the second sample: the first one only primes the rate baselines.
+func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) models.Dump {
+	d := models.Dump{
+		SchemaVersion: 1,
+		At:            time.Now(),
+		Hostname:      readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")),
+		Kernel:        readTrim(filepath.Join(o.procRoot, "sys/kernel/osrelease")),
+	}
+	warn := map[string][]string{}
+	addWarnings := func(domain string, w []string) {
+		if len(w) > 0 {
+			warn[domain] = append(warn[domain], w...)
+		}
+	}
+
+	// First sample: prime every collector's rate baseline.
+	if domains.has("cpu") {
+		_, _ = src.cpu.Collect(ctx, time.Now())
+		addWarnings("cpu", src.cpu.TakeWarnings())
+	}
+	if domains.has("memory") {
+		_, _ = src.memory.Collect(ctx, time.Now())
+		addWarnings("memory", src.memory.TakeWarnings())
+	}
+	if domains.has("disk") {
+		_, _ = src.disk.Collect(ctx, time.Now())
+		addWarnings("disk", src.disk.TakeWarnings())
+	}
+	if domains.has("network") {
+		_, _ = src.network.Collect(ctx, time.Now())
+		addWarnings("network", src.network.TakeWarnings())
+	}
+
+	time.Sleep(o.interval)
+
+	if domains.has("cpu") {
+		s, _ := src.cpu.Collect(ctx, time.Now())
+		d.CPU = &s
+		addWarnings("cpu", src.cpu.TakeWarnings())
+	}
+	if domains.has("memory") {
+		s, _ := src.memory.Collect(ctx, time.Now())
+		d.Memory = &s
+		addWarnings("memory", src.memory.TakeWarnings())
+	}
+	if domains.has("disk") {
+		if s, err := src.disk.Collect(ctx, time.Now()); err == nil {
+			d.Disks = s
+		}
+		addWarnings("disk", src.disk.TakeWarnings())
+	}
+	if domains.has("network") {
+		if s, err := src.network.Collect(ctx, time.Now()); err == nil {
+			d.Networks = s
+		}
+		addWarnings("network", src.network.TakeWarnings())
+	}
+	if len(warn) > 0 {
+		d.Warnings = warn
+	}
+	return d
+}
+
+func readTrim(path string) string {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
+
+// runTUI starts the interactive interface. Phase 1 only feeds the CPU domain;
+// Phase 6 extends it with every domain.
+func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	f := tui.Feeds{CPU: make(chan collectors.Update[models.CPUSnapshot], 1)}
-	go collectors.Run[models.CPUSnapshot](ctx, nopCPU{}, time.Second, f.CPU)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		collectors.Run[models.CPUSnapshot](ctx, src.cpu, o.interval, f.CPU)
+	}()
 	if _, err := tea.NewProgram(tui.New(f), tea.WithContext(ctx)).Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}
+	<-done
 }
