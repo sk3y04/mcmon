@@ -1,0 +1,14 @@
+pos:	0
+flags:	02100002
+mnt_id:	26
+ino:	1234
+drm-driver:	i915
+drm-pdev:	0000:03:00.0
+drm-client-id:	42
+drm-engine-render:	1500000000 ns
+drm-engine-copy:	0 ns
+drm-engine-video:	1500000000 ns
+drm-engine-capacity-video:	2
+drm-engine-video-enhance:	0 ns
+drm-total-local0:	2048 KiB
+drm-total-system0:	128 KiB

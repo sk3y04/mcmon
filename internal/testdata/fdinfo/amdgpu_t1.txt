@@ -1,0 +1,10 @@
+pos:	0
+drm-driver:	amdgpu
+drm-pdev:	0000:0a:00.0
+drm-client-id:	12
+drm-memory-vram:	123456 KiB
+drm-memory-gtt:	1234 KiB
+drm-memory-cpu:	0 KiB
+drm-engine-gfx:	2600000000 ns
+drm-engine-compute:	0 ns
+drm-engine-dec:	300000000 ns

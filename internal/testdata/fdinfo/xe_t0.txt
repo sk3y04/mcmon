@@ -1,0 +1,14 @@
+drm-driver:	xe
+drm-client-id:	7
+drm-pdev:	0000:03:00.0
+drm-total-system:	0
+drm-total-gtt:	4096 KiB
+drm-total-vram0:	23992 KiB
+drm-resident-vram0:	23992 KiB
+drm-cycles-rcs:	1000
+drm-total-cycles-rcs:	10000
+drm-cycles-vcs:	2000
+drm-total-cycles-vcs:	10000
+drm-engine-capacity-vcs:	2
+drm-cycles-ccs:	0
+drm-total-cycles-ccs:	10000

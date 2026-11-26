@@ -1,0 +1,8 @@
+/mcmon
+/mcmon.exe
+*.test
+*.out
+/scaffold/
+/*.gz
+/Mission Center*
+cover.out
