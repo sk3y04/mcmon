@@ -92,3 +92,12 @@ Spec references are to `docs/SPEC.md`.
 | P7-3 | Sparkline rings advance only on their own domain's update. | The Phase 6 layout specifies a 120-sample history at the sampling interval; pushing on every message made the time axis five times too fast and smeared each sample. |
 | P7-4 | `aggregator.Build` owns `Usage.GPUPct`/`GPUMemBytes` and recomputes them from zero. | The previous `+=` made Build non-idempotent: a second call over the same process map doubled GPU usage. Owning the fields is cheaper than copying 1000 structs per tick. |
 | P7-5 | The 10 s address refresh is exercised in tests through an injected `addrsFn`. | Address lookups only run against a live `/sys`, which is why the append bug survived every fixture test; the seam lets the fixture tree drive the refresh path. |
+
+## Review fixes, second pass
+
+| # | Decision | Reason |
+|---|---|---|
+| P8-1 | `NO_COLOR` (and `TERM=dumb`) disables every SGR attribute, not just colour, and the selected row is marked by a two-cell `> ` gutter. | "No colour" that still emits bold/reverse is untestable and unreadable in logs; the gutter also makes selection visible on terminals where reverse video is invisible. |
+| P8-2 | Filtering matches the display name, the id/description where one exists, and the PID on every tab. | The Phase 6 key map says "name and PID"; matching only the desktop id meant typing "Files" found nothing. |
+| P8-3 | The process tree is rooted at the smallest PID but also lists every unparented process at depth 0. | `attachChildren` cannot link a process whose parent is missing from the same sample; hiding it would make the monitor lie about what is running. |
+| P8-4 | The Performance pane splits 2/3 : 1/3 with an 11-cell value column. | 30-cell sparklines (spec) plus a full `GPU <n> name driver pci` label need the room; the old fixed value column truncated rates to `146.5 K…`. |

@@ -32,6 +32,7 @@ type Collector struct {
 	procs, threads    int
 	staticAt          time.Time
 	stat              cpuStatic
+	powercapOK        *bool
 }
 
 // cpuStatic groups the fields that only change on hot-plug/reconfiguration.
@@ -87,8 +88,8 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		c.warn("cpu: stat: %v", err)
 		return s, nil
 	}
-	lines := parseStat(b)
-	if len(lines) == 0 {
+	stats := parseStat(b)
+	if len(stats) == 0 {
 		c.warn("cpu: stat: no cpu lines")
 		return s, nil
 	}
@@ -101,9 +102,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 	}
 	var threads []thread
 	var overall *times
-	next := make(map[string]times, len(lines))
-	for i := range lines {
-		l := &lines[i]
+	next := make(map[string]times, len(stats))
+	for i := range stats {
+		l := &stats[i]
 		next[l.name] = l.t
 		util, kern := 0.0, 0.0
 		if prev, ok := c.prev[l.name]; ok {
@@ -115,7 +116,10 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 			overall = &t
 			continue
 		}
-		idx, _ := strconv.Atoi(l.name[3:])
+		idx, err := strconv.Atoi(l.name[3:])
+		if err != nil {
+			continue // cpu<N> is the only shape; skip a malformed line
+		}
 		threads = append(threads, thread{idx: idx, util: util, kern: kern})
 	}
 	if overall == nil {
@@ -131,10 +135,15 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		s.PerThreadKernel[i] = t.kern
 	}
 
+	// /proc/cpuinfo is tens of KiB on a many-core host: read it at most once per
+	// Collect, and only when the static fields are due or cpufreq cannot answer.
+	var ciBytes []byte
 	if c.staticAt.IsZero() || now.Sub(c.staticAt) >= staticInterval {
 		c.stat = cpuStatic{}
-		if ci, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
-			info := parseCPUInfo(ci)
+		var err error
+		ciBytes, err = os.ReadFile(filepath.Join(c.procRoot, "cpuinfo"))
+		if err == nil {
+			info := parseCPUInfo(ciBytes)
 			c.stat.name = prettyModel(info.model)
 			f := readFreq(c.sysRoot, info)
 			c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp = f.base, f.governor, f.driver, f.epp
@@ -147,18 +156,24 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4 = cs.l1, cs.l2, cs.l3, cs.l4
 		c.staticAt = now
 	}
-	// Fast path: cpufreq sysfs answers the frequency question without reading
-	// (and parsing) the whole of /proc/cpuinfo on every tick.
+	// Fast path: cpufreq sysfs answers the frequency question without parsing
+	// /proc/cpuinfo again.
 	if khz, ok := maxScalingCurFreq(c.sysRoot); ok {
 		s.FreqMHz, s.FreqSource = models.Some(float64(khz)/1000), "cpufreq"
-	} else if ci, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
-		f := readFreq(c.sysRoot, parseCPUInfo(ci))
-		s.FreqMHz, s.FreqSource = f.mhz, f.source
 	} else {
-		c.warn("cpu: cpuinfo: %v", err)
+		if ciBytes == nil {
+			var err error
+			ciBytes, err = os.ReadFile(filepath.Join(c.procRoot, "cpuinfo"))
+			if err != nil {
+				ciBytes = nil
+				c.warn("cpu: cpuinfo: %v", err)
+			}
+		}
+		if ciBytes != nil {
+			f := readFreq(c.sysRoot, parseCPUInfo(ciBytes))
+			s.FreqMHz, s.FreqSource = f.mhz, f.source
+		}
 	}
-	// Governor/driver/EPP still come from the static cache below.
-	s.Governor, s.ScalingDriver, s.EPP = c.stat.governor, c.stat.driver, c.stat.epp
 	s.Name = c.stat.name
 	s.Sockets = c.stat.sockets
 	s.BaseFreqMHz, s.Governor, s.ScalingDriver, s.EPP = c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp
@@ -166,15 +181,19 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 	s.L1Bytes, s.L2Bytes, s.L3Bytes, s.L4Bytes = c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4
 	s.TempC = readTemp(c.sysRoot)
 	s.PowerW = c.rapl.power(c.sysRoot, now)
-	if !s.PowerW.OK && !c.raplWarned && hasPackagePowercap(c.sysRoot) {
+	if !s.PowerW.OK && !c.raplWarned {
 		c.raplWarned = true
-		c.warn("cpu: RAPL energy_uj unreadable (needs root/CAP_SYS_ADMIN); power_w is null")
+		if c.hasPowercap() {
+			c.warn("cpu: RAPL energy_uj unreadable (needs root/CAP_SYS_ADMIN); power_w is null")
+		}
 	}
 
 	// Counting threads walks every /proc/<pid>/task directory; it changes
 	// slowly, so it is refreshed every few ticks while utilisation stays 1 Hz.
 	if c.countsAt.IsZero() || now.Sub(c.countsAt) >= countsInterval {
-		c.procs, c.threads = c.countProcs(ctx)
+		if procs, threads, ok := c.countProcs(ctx); ok {
+			c.procs, c.threads = procs, threads
+		}
 		c.countsAt = now
 	}
 	s.Processes, s.Threads = c.procs, c.threads
@@ -208,16 +227,28 @@ func virtualization(ci cpuInfo, procRoot string) (models.Opt[string], bool) {
 	return models.Some(name), ci.flags["hypervisor"]
 }
 
-// countProcs counts numeric /proc entries and their threads.
-func (c *Collector) countProcs(ctx context.Context) (procs, threads int) {
+// hasPowercap probes the RAPL tree once: it decides whether a null power_w is
+// a permission problem worth warning about or simply absent hardware.
+func (c *Collector) hasPowercap() bool {
+	if c.powercapOK == nil {
+		v := hasPackagePowercap(c.sysRoot)
+		c.powercapOK = &v
+	}
+	return *c.powercapOK
+}
+
+// countProcs counts numeric /proc entries and their threads. ok is false when
+// /proc itself could not be read, so the caller keeps the previous census
+// instead of reporting zero processes.
+func (c *Collector) countProcs(ctx context.Context) (procs, threads int, ok bool) {
 	ents, err := os.ReadDir(c.procRoot)
 	if err != nil {
 		c.warn("cpu: proc: %v", err)
-		return 0, 0
+		return 0, 0, false
 	}
 	for _, e := range ents {
 		if ctx.Err() != nil {
-			return procs, threads
+			return procs, threads, true
 		}
 		if !e.IsDir() || !allDigits(e.Name()) {
 			continue
@@ -239,7 +270,7 @@ func (c *Collector) countProcs(ctx context.Context) (procs, threads int) {
 		}
 		threads += n
 	}
-	return procs, threads
+	return procs, threads, true
 }
 
 // uptime reads /proc/uptime (same value as CLOCK_BOOTTIME) so the collector

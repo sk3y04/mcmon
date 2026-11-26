@@ -66,7 +66,14 @@ func renderCell(s string, w int, right bool) string {
 // renderTable draws a header plus the visible slice of rows, keeping the
 // selected row on screen and marking it with the selection style.
 func (m Model) renderTable(cols []col, rows []row, height int) []string {
-	widths := colWidths(cols, m.width)
+	// A two-cell gutter carries the selection marker so the highlighted row is
+	// identifiable without colour.
+	const gutter = 2
+	bodyW := m.width - gutter
+	if bodyW < len(cols) {
+		bodyW = len(cols)
+	}
+	widths := colWidths(cols, bodyW)
 	var head strings.Builder
 	for i, c := range cols {
 		if i > 0 {
@@ -74,7 +81,7 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 		}
 		head.WriteString(renderCell(c.title, widths[i], c.right))
 	}
-	out := []string{m.pal.heading.Render(PadRight(head.String(), m.width))}
+	out := []string{m.pal.heading.Render("  " + PadRight(head.String(), bodyW))}
 	if height <= 1 {
 		return out
 	}
@@ -109,14 +116,18 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 			}
 			b.WriteString(renderCell(cell, widths[j], cols[j].right))
 		}
-		line := PadRight(b.String(), m.width)
+		marker := "  "
+		if r.key == sel {
+			marker = "> "
+		}
+		line := marker + PadRight(b.String(), bodyW)
 		if r.key == sel {
 			line = m.pal.sel.Render(line)
 		}
 		out = append(out, line)
 	}
 	if len(rows) == 0 {
-		out = append(out, m.pal.dim.Render("no matching rows"))
+		out = append(out, m.pal.dim.Render("  no matching rows"))
 	}
 	return out
 }

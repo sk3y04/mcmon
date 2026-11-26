@@ -44,7 +44,7 @@ func (m *Model) serviceRows() []row {
 	})
 	rows := make([]row, 0, len(svcs))
 	for _, s := range svcs {
-		if !m.filtered(s.Name) && !m.filtered(OptString(s.Description)) {
+		if !m.serviceMatches(s) {
 			continue
 		}
 		u := s.Usage.Or(models.UsageStats{})
@@ -90,6 +90,15 @@ func (m Model) renderServices() string {
 		lines = m.appendDrawer(lines, height)
 	}
 	return stringList(lines)
+}
+
+// serviceMatches applies the filter to the unit name, its description and its
+// main PID.
+func (m Model) serviceMatches(s models.Service) bool {
+	if m.filter == "" || m.filtered(s.Name) || m.filtered(OptString(s.Description)) {
+		return true
+	}
+	return s.PID.OK && m.filtered(fmt.Sprintf("%d", s.PID.V))
 }
 
 // appendDrawer adds the log drawer under the table, keeping the total height.

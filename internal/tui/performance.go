@@ -37,7 +37,8 @@ func (m *Model) devices() []perfDevice {
 			value: FormatRate(n.RxBps + n.TxBps), raw: n.RxBps + n.TxBps, id: n.Name})
 	}
 	for i, g := range m.gpus {
-		label := fmt.Sprintf("GPU %d %s %s", i+1, g.Static.Name, g.Static.Driver)
+		// Spec layout: GPU <n>  <name>  <driver>  <pci>.
+		label := fmt.Sprintf("GPU %d  %s  %s  %s", i+1, g.Static.Name, g.Static.Driver, g.Static.ID)
 		out = append(out, perfDevice{key: "gpu:" + g.Static.ID, label: label, kind: "gpu",
 			value: OptPct(g.Dynamic.UtilizationPct) + "%", raw: g.Dynamic.UtilizationPct.Or(0), id: g.Static.ID})
 	}
@@ -45,12 +46,14 @@ func (m *Model) devices() []perfDevice {
 }
 
 func (m Model) renderPerformance() string {
-	leftW := m.width / 2
-	if leftW < 44 {
-		leftW = 44
+	// The device list needs room for "GPU <n>  <name>  <driver>  <pci>" plus a
+	// 30-cell sparkline; two thirds of a wide terminal is the right split.
+	leftW := m.width * 2 / 3
+	if leftW < 46 {
+		leftW = 46
 	}
-	if leftW > 62 {
-		leftW = 62
+	if leftW > 78 {
+		leftW = 78
 	}
 	rightW := m.width - leftW - 1
 	if rightW < 10 {
@@ -84,13 +87,14 @@ func (m Model) renderDeviceList(width int) []string {
 	if width < 58 {
 		sparkW = 14
 	}
-	labelW := width - sparkW - 12
+	// cursor(2) + label + space + value(11) + space + spark.
+	labelW := width - sparkW - 15
 	if labelW < 6 {
 		labelW = 6
 	}
 	out := make([]string, 0, len(devs)+1)
 	for i, d := range devs {
-		if !m.filtered(d.label) {
+		if !m.filtered(d.label) && !m.filtered(d.id) && m.filter != "" {
 			continue
 		}
 		cursor := "  "
@@ -98,7 +102,7 @@ func (m Model) renderDeviceList(width int) []string {
 			cursor = "> "
 		}
 		line := cursor + PadRight(Truncate(d.label, labelW), labelW) + " " +
-			PadLeft(d.value, 8) + " " + Spark(m.ringValues(d.key), sparkW, sparkMax(d.kind))
+			PadLeft(d.value, 11) + " " + Spark(m.ringValues(d.key), sparkW, sparkMax(d.kind))
 		if i == m.devSel {
 			line = m.pal.sel.Render(PadRight(line, width))
 		}

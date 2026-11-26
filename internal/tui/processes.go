@@ -20,22 +20,42 @@ func (m Model) procRoot() uint32 {
 }
 
 // procRows renders the tree view (default) or the flat list.
+//
+// The tree is rooted at the smallest PID, but every process is listed: a
+// process whose parent exited between two samples has no edge in the table, and
+// hiding it would be worse than showing it at depth 0.
 func (m *Model) procRows() []row {
 	root := m.procRoot()
 	if root == 0 {
 		return nil
 	}
 	if m.procs.flat {
-		var ids []uint32
-		for _, pid := range m.descendants(root) {
+		ids := make([]uint32, 0, len(m.table.Procs))
+		for pid := range m.table.Procs {
 			if m.procMatches(pid) {
 				ids = append(ids, pid)
 			}
 		}
-		return m.procRowsFor(ids, 0)
+		m.sortPIDs(ids)
+		return m.procRowsFor(ids)
 	}
+
 	var rows []row
-	m.walkTree(root, 0, &rows)
+	seen := map[uint32]bool{root: true}
+	m.walkTree(root, "", &rows, seen)
+
+	var orphans []uint32
+	for pid := range m.table.Procs {
+		if !seen[pid] && m.procMatches(pid) {
+			orphans = append(orphans, pid)
+		}
+	}
+	if len(orphans) > 0 {
+		m.sortPIDs(orphans)
+		for _, pid := range orphans {
+			rows = append(rows, m.procRow(pid, ""))
+		}
+	}
 	return rows
 }
 
@@ -73,20 +93,33 @@ func (m Model) procMatches(pid uint32) bool {
 	return false
 }
 
-// walkTree appends the children of pid depth-first.
-func (m *Model) walkTree(pid uint32, depth int, rows *[]row) {
+// walkTree appends the children of pid depth-first with box-drawing prefixes.
+func (m *Model) walkTree(pid uint32, prefix string, rows *[]row, seen map[uint32]bool) {
 	p := m.table.Procs[pid]
 	if p == nil {
 		return
 	}
 	kids := append([]uint32(nil), p.Children...)
 	m.sortPIDs(kids)
+	shown := 0
+	for _, c := range kids {
+		if m.procMatches(c) {
+			shown++
+		}
+	}
+	idx := 0
 	for _, c := range kids {
 		if !m.procMatches(c) {
 			continue
 		}
-		*rows = append(*rows, m.procRow(c, depth))
-		m.walkTree(c, depth+1, rows)
+		idx++
+		branch, next := "├─ ", prefix+"│  "
+		if idx == shown {
+			branch, next = "└─ ", prefix+"   "
+		}
+		seen[c] = true
+		*rows = append(*rows, m.procRow(c, prefix+branch))
+		m.walkTree(c, next, rows, seen)
 	}
 }
 
@@ -115,15 +148,11 @@ func (m Model) sortPIDs(ids []uint32) {
 	})
 }
 
-func (m *Model) procRow(pid uint32, depth int) row {
+func (m *Model) procRow(pid uint32, prefix string) row {
 	p := m.table.Procs[pid]
 	u := m.UsageFor(p)
-	indent := ""
-	for i := 0; i < depth; i++ {
-		indent += "  "
-	}
 	return row{key: fmt.Sprintf("%d", pid), cells: []string{
-		indent + "└ " + Truncate(DisplayName(p), 34),
+		prefix + Truncate(DisplayName(p), 34),
 		fmt.Sprintf("%d", pid),
 		string(p.State),
 		FormatPct(u.CPUPct),
@@ -134,10 +163,10 @@ func (m *Model) procRow(pid uint32, depth int) row {
 	}}
 }
 
-func (m *Model) procRowsFor(ids []uint32, depth int) []row {
+func (m *Model) procRowsFor(ids []uint32) []row {
 	rows := make([]row, 0, len(ids))
 	for _, pid := range ids {
-		rows = append(rows, m.procRow(pid, depth))
+		rows = append(rows, m.procRow(pid, ""))
 	}
 	return rows
 }
