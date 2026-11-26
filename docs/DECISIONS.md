@@ -26,3 +26,6 @@ Spec references are to `docs/SPEC.md`.
 | P1-9 | Thread count sums numeric entries of `<ProcRoot>/<pid>/task` for every numeric PID; a readdir error contributes 1 (the process itself). | Spec 1.1. |
 | P1-10 | `--dump-json` performs two `Collect` calls separated by a real `time.Sleep(interval)` and prints the second. The first call's rates are 0 by construction, so its values are discarded. | Spec 4.0 flag table. |
 | P1-11 | A domain that is excluded with `--only` is simply absent from the document (`omitempty`), and no collector goroutine is started for it. | Spec 4.0. |
+| P1-12 | Disk enumeration `stat`s each `/sys/block` entry instead of trusting `DirEntry.IsDir()`. | sysfs block entries are symlinks; `IsDir()` is false and the device list came out empty on the live host. |
+| P1-13 | RAPL: when a `package` powercap domain exists but no `energy_uj` is readable, one warning is emitted per process lifetime (not one per sample). | The spec requires `null` and allows a warning; repeating it every second would flood the UI. |
+| P1-14 | On ZFS hosts `memory.used` is `MemTotal − (MemAvailable + ARC_used)` and therefore differs from `free -b` used by the ARC size. | Spec 1.2 mandates the ARC adjustment; `total − used == available` is the invariant used to validate it. |

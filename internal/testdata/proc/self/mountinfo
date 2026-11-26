@@ -1,0 +1,3 @@
+36 25 0:32 / / rw,relatime - ext4 /dev/nvme0n1p2 rw
+37 36 0:33 / /home rw,relatime - ext4 /dev/nvme0n1p3 rw
+38 36 0:34 / /run/user/1000 rw - tmpfs tmpfs rw
