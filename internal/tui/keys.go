@@ -168,7 +168,9 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// handleEnter expands an app, opens a service drawer, or toggles a tree node.
+// handleEnter expands an app or opens a service drawer. The Processes tab has
+// no enter action in the spec: the tree always lists every process, and `t`
+// toggles the flat view.
 func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 	// In the Overview, enter leaves the grid and opens the focused card's
 	// device in the full Detail inspector.
@@ -186,6 +188,7 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 			return m, nil
 		}
 		m.apps.expanded[r.key] = !m.apps.expanded[r.key]
+		m.expandedVer++
 		return m, nil
 	case tabServices:
 		r, ok := m.selectedRow()
@@ -207,14 +210,8 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 			return LogsMsg{Name: svc.Name, Lines: lines, Err: err}
 		}
 	case tabProcesses:
-		if m.procs.flat {
-			return m, nil
-		}
-		r, ok := m.selectedRow()
-		if !ok {
-			return m, nil
-		}
-		m.procs.expanded[r.key] = !m.procs.expanded[r.key]
+		// No enter action on the Processes tab (spec Phase 6): the tree is
+		// always fully expanded; `t` toggles flat, `m` toggles merged stats.
 		return m, nil
 	}
 	return m, nil

@@ -144,6 +144,22 @@ type Model struct {
 	ovFrameLines  []string
 	ovFrameBounds [][2]int
 
+	// Row lists are cached per tab: clampSelection and the render pass need
+	// the SAME list within one message, and rebuilding a 1000-row table twice
+	// per message is pure waste. The key captures every input besides the
+	// data generation (filter, sort, view toggles, expansion state).
+	// procGen/svcGen advance ONLY on their own domain's message, so a CPU
+	// sample does not invalidate the process rows; the cache is populated by
+	// the pointer-receiver Update path and survives into the value-receiver
+	// View path as a read-only hit. Tests that inject data directly must bump
+	// the matching generation (and expandedVer when they toggle expansion).
+	expandedVer   uint64
+	procGen       uint64
+	svcGen        uint64
+	procRowsCache rowsCacheEntry
+	appRowsCache  rowsCacheEntry
+	svcRowsCache  rowsCacheEntry
+
 	devSel int
 	rings  map[string]*Ring
 
@@ -285,6 +301,23 @@ func (m Model) rearmZFS() tea.Cmd {
 	return wait(m.opts.Feeds.ZFS, func(u collectors.Update[[]models.ZFSPool]) tea.Msg { return ZFSMsg(u) })
 }
 
+// rowsKey captures every non-data input of a tab's row list.
+type rowsKey struct {
+	filter      string
+	sortCol     int
+	reverse     bool
+	flat        bool
+	merged      bool
+	expandedVer uint64
+}
+
+// rowsCacheEntry is one tab's cached row list at a data generation and key.
+type rowsCacheEntry struct {
+	gen  uint64
+	key  rowsKey
+	rows []row
+}
+
 // warnEntry is one collector warning with the sample time it arrived at, so
 // the footer can expire it instead of showing stale issues forever.
 type warnEntry struct {
@@ -395,6 +428,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case ProcMsg:
 		m.table = msg.Snap
 		m.dataGen++
+		m.procGen++
 		m.addWarnings("process", msg.Warnings, msg.At)
 		m.noteErr("process", msg.Err, msg.At)
 		m.clampSelection()
@@ -402,6 +436,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case SvcMsg:
 		m.svcs = msg.Snap
 		m.dataGen++
+		m.svcGen++
 		m.addWarnings("service", msg.Warnings, msg.At)
 		m.noteErr("service", msg.Err, msg.At)
 		m.clampSelection()

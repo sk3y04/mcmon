@@ -5,14 +5,22 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/lipgloss/v2"
-
 	"github.com/example/mcmon/internal/models"
 )
 
 // appRows returns the App rows, expanding an app into its primary processes
-// when the user pressed enter on it.
+// when the user pressed enter on it. Cached per (data generation, view key).
 func (m *Model) appRows() []row {
+	key := rowsKey{filter: m.filter, sortCol: m.apps.sortCol, reverse: m.apps.reverse, expandedVer: m.expandedVer}
+	if m.appRowsCache.rows != nil && m.appRowsCache.gen == m.procGen && m.appRowsCache.key == key {
+		return m.appRowsCache.rows
+	}
+	rows := m.buildAppRows()
+	m.appRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	return rows
+}
+
+func (m *Model) buildAppRows() []row {
 	apps := append([]models.App(nil), m.table.Apps...)
 	col := m.apps.sortCol
 	rev := m.apps.reverse
@@ -37,10 +45,6 @@ func (m *Model) appRows() []row {
 		if !m.appMatches(a) {
 			continue
 		}
-		gpuMem := m.pal.value
-		if a.Usage.GPUMemBytes == 0 {
-			gpuMem = m.pal.dim
-		}
 		rows = append(rows, row{key: a.ID, cells: []string{
 			Truncate(a.Name, 40),
 			fmt.Sprintf("%d", len(a.PIDs)),
@@ -49,15 +53,7 @@ func (m *Model) appRows() []row {
 			FormatRate(a.Usage.DiskBps),
 			FormatPct(a.Usage.GPUPct),
 			FormatBytes(a.Usage.GPUMemBytes),
-		}, styles: []lipgloss.Style{
-			m.pal.value, // name
-			m.pal.dim,   // pid count
-			m.pal.loadStyle(a.Usage.CPUPct),
-			m.pal.value, // memory
-			m.pal.rateStyle(a.Usage.DiskBps),
-			m.pal.loadStyle(a.Usage.GPUPct),
-			gpuMem,
-		}})
+		}, styles: m.pal.appStyles(a.Usage.CPUPct, a.Usage.DiskBps, a.Usage.GPUPct, a.Usage.GPUMemBytes == 0, false)})
 		if !m.apps.expanded[a.ID] {
 			continue
 		}
@@ -67,10 +63,6 @@ func (m *Model) appRows() []row {
 				continue
 			}
 			u := p.Usage
-			childGPU := m.pal.value
-			if u.GPUMemBytes == 0 {
-				childGPU = m.pal.dim
-			}
 			rows = append(rows, row{key: fmt.Sprintf("app:%s:%d", a.ID, pid), cells: []string{
 				"  └─ " + Truncate(DisplayName(p), 36),
 				fmt.Sprintf("%d", pid),
@@ -79,15 +71,7 @@ func (m *Model) appRows() []row {
 				FormatRate(u.DiskBps),
 				FormatPct(u.GPUPct),
 				FormatBytes(u.GPUMemBytes),
-			}, styles: []lipgloss.Style{
-				m.pal.dim,
-				m.pal.dim,
-				m.pal.loadStyle(u.CPUPct),
-				m.pal.value,
-				m.pal.rateStyle(u.DiskBps),
-				m.pal.loadStyle(u.GPUPct),
-				childGPU,
-			}})
+			}, styles: m.pal.appStyles(u.CPUPct, u.DiskBps, u.GPUPct, u.GPUMemBytes == 0, true)})
 		}
 	}
 	return rows

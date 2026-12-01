@@ -41,12 +41,17 @@ func (o Opt[T]) MarshalJSON() ([]byte, error) {
 	return json.Marshal(o.V)
 }
 
-// UnmarshalJSON accepts null as absent.
+// UnmarshalJSON accepts null as absent. A failed unmarshal leaves the value
+// absent rather than present-and-zero.
 func (o *Opt[T]) UnmarshalJSON(b []byte) error {
 	if string(b) == "null" {
 		*o = Opt[T]{}
 		return nil
 	}
-	o.OK = true
-	return json.Unmarshal(b, &o.V)
+	var v T
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	o.V, o.OK = v, true
+	return nil
 }

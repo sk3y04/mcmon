@@ -42,6 +42,26 @@ func TestOptJSON(t *testing.T) {
 	}
 }
 
+// TestOptUnmarshalFailureStaysAbsent pins the robustness contract: a failed
+// unmarshal must not leave the value present-and-zero.
+func TestOptUnmarshalFailureStaysAbsent(t *testing.T) {
+	var o Opt[float64]
+	if err := json.Unmarshal([]byte(`"not a number"`), &o); err == nil {
+		t.Fatal("type mismatch must fail")
+	}
+	if o.OK {
+		t.Fatalf("failed unmarshal left the value present: %+v", o)
+	}
+	// A pre-existing present value is left untouched on failure.
+	p := Some(7.0)
+	if err := json.Unmarshal([]byte(`{}`), &p); err == nil {
+		t.Fatal("object into float must fail")
+	}
+	if !p.OK || p.V != 7.0 {
+		t.Fatalf("failed unmarshal corrupted the existing value: %+v", p)
+	}
+}
+
 func TestOptOr(t *testing.T) {
 	if got := None[int]().Or(7); got != 7 {
 		t.Fatalf("absent Or = %d, want 7", got)

@@ -4,8 +4,6 @@ import (
 	"fmt"
 	"sort"
 
-	"charm.land/lipgloss/v2"
-
 	"github.com/example/mcmon/internal/aggregator"
 	"github.com/example/mcmon/internal/models"
 )
@@ -29,7 +27,19 @@ func (m Model) procRoot() uint32 {
 // The tree is rooted at the smallest PID, but every process is listed: a
 // process whose parent exited between two samples has no edge in the table, and
 // hiding it would be worse than showing it at depth 0.
+//
+// The result is cached per (data generation, view key); see Model.rowsCacheEntry.
 func (m *Model) procRows() []row {
+	key := rowsKey{m.filter, m.procs.sortCol, m.procs.reverse, m.procs.flat, m.procs.merged, m.expandedVer}
+	if m.procRowsCache.rows != nil && m.procRowsCache.gen == m.procGen && m.procRowsCache.key == key {
+		return m.procRowsCache.rows
+	}
+	rows := m.buildProcRows()
+	m.procRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	return rows
+}
+
+func (m *Model) buildProcRows() []row {
 	root := m.procRoot()
 	if root == 0 {
 		return nil
@@ -191,10 +201,6 @@ func (m Model) sortPIDs(ids []uint32) {
 func (m *Model) procRow(pid uint32, prefix string) row {
 	p := m.table.Procs[pid]
 	u := m.UsageFor(p)
-	gpuMem := m.pal.value
-	if u.GPUMemBytes == 0 {
-		gpuMem = m.pal.dim
-	}
 	// The key carries the starttime so a reused PID number is a DIFFERENT
 	// row: selection and expansion state cannot silently hop to a new owner.
 	return row{key: fmt.Sprintf("%d:%d", pid, p.StartTicks), cells: []string{
@@ -206,16 +212,7 @@ func (m *Model) procRow(pid uint32, prefix string) row {
 		FormatRate(u.DiskBps),
 		FormatPct(u.GPUPct),
 		FormatBytes(u.GPUMemBytes),
-	}, styles: []lipgloss.Style{
-		m.pal.value, // name
-		m.pal.dim,   // pid
-		m.pal.stateStyle(string(p.State)),
-		m.pal.loadStyle(u.CPUPct),
-		m.pal.value, // memory (absolute usage, no severity scale)
-		m.pal.rateStyle(u.DiskBps),
-		m.pal.loadStyle(u.GPUPct),
-		gpuMem,
-	}}
+	}, styles: m.pal.procStyles(string(p.State), u.CPUPct, u.DiskBps, u.GPUPct, u.GPUMemBytes == 0)}
 }
 
 func (m *Model) procRowsFor(ids []uint32) []row {

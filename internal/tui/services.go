@@ -5,8 +5,6 @@ import (
 	"sort"
 	"strings"
 
-	"charm.land/lipgloss/v2"
-
 	"github.com/example/mcmon/internal/models"
 )
 
@@ -24,8 +22,19 @@ func serviceState(s models.Service) string {
 	}
 }
 
-// serviceRows builds the Services table rows.
+// serviceRows builds the Services table rows. Cached per (data generation,
+// view key).
 func (m *Model) serviceRows() []row {
+	key := rowsKey{filter: m.filter, sortCol: m.svc.sortCol, reverse: m.svc.reverse}
+	if m.svcRowsCache.rows != nil && m.svcRowsCache.gen == m.svcGen && m.svcRowsCache.key == key {
+		return m.svcRowsCache.rows
+	}
+	rows := m.buildServiceRows()
+	m.svcRowsCache = rowsCacheEntry{m.svcGen, key, rows}
+	return rows
+}
+
+func (m *Model) buildServiceRows() []row {
 	svcs := append([]models.Service(nil), m.svcs...)
 	col := m.svc.sortCol
 	rev := m.svc.reverse
@@ -56,30 +65,20 @@ func (m *Model) serviceRows() []row {
 			pid = fmt.Sprintf("%d", s.PID.V)
 		}
 		enabled := "no"
-		enabledStyle := m.pal.dim
 		if s.Enabled {
 			enabled = "yes"
-			enabledStyle = m.pal.green
 		}
+		state := serviceState(s)
 		rows = append(rows, row{key: fmt.Sprintf("%d", s.ID), cells: []string{
 			Truncate(s.Name, 34),
-			serviceState(s),
+			state,
 			pid,
 			OptString(s.User),
 			enabled,
 			FormatPct(u.CPUPct),
 			FormatBytes(u.MemoryBytes),
 			Truncate(OptString(s.Description), 40),
-		}, styles: []lipgloss.Style{
-			m.pal.value, // name
-			m.pal.stateStyle(serviceState(s)),
-			m.pal.dim, // pid
-			m.pal.dim, // user
-			enabledStyle,
-			m.pal.loadStyle(u.CPUPct),
-			m.pal.value, // memory
-			m.pal.dim,   // description
-		}})
+		}, styles: m.pal.svcStyles(state, s.Enabled, u.CPUPct)})
 	}
 	return rows
 }

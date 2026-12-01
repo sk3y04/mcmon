@@ -15,6 +15,12 @@ import (
 // terminal's detected profile, so 16-colour terminals still get usable
 // colours. MCMON_COLOR=theme keeps the accents on ANSI 0-15 instead.
 // NO_COLOR disables every attribute.
+//
+// The *StylesCache maps intern per-row style slices by severity-class
+// combination: a 1000-row table has only a handful of distinct combinations,
+// and allocating + copying eight lipgloss.Style structs per row per frame was
+// the dominant TUI cost. The maps are created in newPalette and shared by
+// palette copies; only the single TUI goroutine (Update/View) touches them.
 type palette struct {
 	value   lipgloss.Style // default foreground, no attributes
 	title   lipgloss.Style
@@ -32,6 +38,10 @@ type palette struct {
 	cyan    lipgloss.Style
 	border  lipgloss.Style
 	heading lipgloss.Style
+
+	procStylesCache map[procStylesKey][]lipgloss.Style
+	appStylesCache  map[appStylesKey][]lipgloss.Style
+	svcStylesCache  map[svcStylesKey][]lipgloss.Style
 }
 
 // accentColors returns the six severity accents. The default palette uses
@@ -51,38 +61,41 @@ func accentColors() (red, green, yellow, blue, magenta, cyan string) {
 func newPalette() palette {
 	noColor := os.Getenv("NO_COLOR") != "" || os.Getenv("TERM") == "dumb"
 	base := lipgloss.NewStyle()
+	caches := palette{
+		procStylesCache: map[procStylesKey][]lipgloss.Style{},
+		appStylesCache:  map[appStylesKey][]lipgloss.Style{},
+		svcStylesCache:  map[svcStylesKey][]lipgloss.Style{},
+	}
 	if noColor {
 		// No SGR at all: not even bold or reverse. Selection is shown by the
 		// "> " gutter, so the output stays byte-identical to plain text (and
 		// the golden files stay readable).
-		return palette{
-			value: base, title: base, tab: base, tabSel: base,
-			sel: base, dim: base, label: base, banner: base, green: base,
-			yellow: base, red: base, blue: base, magenta: base, cyan: base,
-			border: base, heading: base,
-		}
+		caches.value, caches.title, caches.tab, caches.tabSel = base, base, base, base
+		caches.sel, caches.dim, caches.label, caches.banner = base, base, base, base
+		caches.green, caches.yellow, caches.red, caches.blue = base, base, base, base
+		caches.magenta, caches.cyan, caches.border, caches.heading = base, base, base, base
+		return caches
 	}
 	red, green, yellow, blue, magenta, cyan := accentColors()
-	return palette{
-		value: base,
-		// Headings and the active pane title use the default foreground so they
-		// stay legible on light and dark themes alike.
-		title:   base.Bold(true),
-		tab:     base.Foreground(lipgloss.Color("8")),
-		tabSel:  base.Bold(true).Reverse(true),
-		sel:     base.Reverse(true),
-		dim:     base.Foreground(lipgloss.Color("8")),
-		label:   base.Foreground(lipgloss.Color("8")),
-		banner:  base.Bold(true).Foreground(lipgloss.Color(yellow)),
-		green:   base.Foreground(lipgloss.Color(green)),
-		yellow:  base.Foreground(lipgloss.Color(yellow)),
-		red:     base.Foreground(lipgloss.Color(red)),
-		blue:    base.Foreground(lipgloss.Color(blue)),
-		magenta: base.Foreground(lipgloss.Color(magenta)),
-		cyan:    base.Foreground(lipgloss.Color(cyan)),
-		border:  base.Foreground(lipgloss.Color("8")),
-		heading: base.Bold(true),
-	}
+	caches.value = base
+	// Headings and the active pane title use the default foreground so they
+	// stay legible on light and dark themes alike.
+	caches.title = base.Bold(true)
+	caches.tab = base.Foreground(lipgloss.Color("8"))
+	caches.tabSel = base.Bold(true).Reverse(true)
+	caches.sel = base.Reverse(true)
+	caches.dim = base.Foreground(lipgloss.Color("8"))
+	caches.label = base.Foreground(lipgloss.Color("8"))
+	caches.banner = base.Bold(true).Foreground(lipgloss.Color(yellow))
+	caches.green = base.Foreground(lipgloss.Color(green))
+	caches.yellow = base.Foreground(lipgloss.Color(yellow))
+	caches.red = base.Foreground(lipgloss.Color(red))
+	caches.blue = base.Foreground(lipgloss.Color(blue))
+	caches.magenta = base.Foreground(lipgloss.Color(magenta))
+	caches.cyan = base.Foreground(lipgloss.Color(cyan))
+	caches.border = base.Foreground(lipgloss.Color("8"))
+	caches.heading = base.Bold(true)
+	return caches
 }
 
 // Load severity classes. Thresholds are shared by every percentage in the UI:
@@ -97,27 +110,41 @@ const (
 
 // loadClass maps a utilisation percentage to its severity class.
 func (p palette) loadClass(v float64) string {
-	switch {
-	case v <= 0:
+	switch loadClassID(v) {
+	case 0:
 		return loadIdle
-	case v < 50:
+	case 1:
 		return loadLow
-	case v <= 80:
+	case 2:
 		return loadBusy
 	default:
 		return loadHot
 	}
 }
 
+// loadClassID is loadClass as a compact ordinal for the style-interning keys.
+func loadClassID(v float64) uint8 {
+	switch {
+	case v <= 0:
+		return 0
+	case v < 50:
+		return 1
+	case v <= 80:
+		return 2
+	default:
+		return 3
+	}
+}
+
 // loadStyle colours a utilisation value: gray idle, green low, yellow busy,
 // red hot.
 func (p palette) loadStyle(v float64) lipgloss.Style {
-	switch p.loadClass(v) {
-	case loadIdle:
+	switch loadClassID(v) {
+	case 0:
 		return p.dim
-	case loadLow:
+	case 1:
 		return p.green
-	case loadBusy:
+	case 2:
 		return p.yellow
 	default:
 		return p.red
@@ -144,25 +171,49 @@ func (p palette) tempStyle(c float64) lipgloss.Style {
 	}
 }
 
+// stateClass maps a process/service state to its severity ordinal; stateStyle
+// and the style-interning keys share it so they can never drift apart.
+func stateClass(state string) uint8 {
+	switch state {
+	case "running":
+		return 0
+	case "failed", "zombie", "dead":
+		return 1
+	case "stopped":
+		return 2
+	case "disabled", "sleeping", "sleeping_uninterruptible", "idle", "parked", "tracing":
+		return 3
+	}
+	return 4
+}
+
 // stateStyle colours a process state or a service state: running green,
 // failed/zombie/dead red, stopped yellow, sleeping/disabled muted.
 func (p palette) stateStyle(state string) lipgloss.Style {
-	switch state {
-	case "running":
+	switch stateClass(state) {
+	case 0:
 		return p.green
-	case "failed", "zombie", "dead":
+	case 1:
 		return p.red
-	case "stopped":
+	case 2:
 		return p.yellow
-	case "disabled", "sleeping", "sleeping_uninterruptible", "idle", "parked", "tracing":
+	case 3:
 		return p.dim
 	}
 	return p.value
 }
 
+// rateClassID is the rate severity ordinal: muted when idle, cyan when moving.
+func rateClassID(bps float64) uint8 {
+	if bps <= 0 {
+		return 0
+	}
+	return 1
+}
+
 // rateStyle colours a transfer rate: muted when idle, cyan when moving.
 func (p palette) rateStyle(bps float64) lipgloss.Style {
-	if bps <= 0 {
+	if rateClassID(bps) == 0 {
 		return p.dim
 	}
 	return p.cyan
@@ -214,4 +265,104 @@ func (p palette) kv(k, v string) string {
 // kvStyle is kv with the value in an explicit style (severity colour).
 func (p palette) kvStyle(k, v string, style lipgloss.Style) string {
 	return p.label.Render(PadRight(k, 14)) + style.Render(v)
+}
+
+// Interned per-row style slices. A table row's styles are fully determined by
+// a few severity classes, and a 1000-row table contains only a handful of
+// distinct combinations; interning replaces a per-row slice allocation and
+// eight lipgloss.Style copies with one map lookup. The returned slices are
+// shared and MUST be treated as read-only (renderTable only reads them).
+
+type procStylesKey struct {
+	state, cpu, disk, gpu uint8
+	gpuMemZero            bool
+}
+
+// procStyles returns the process-row cell styles: name, pid, state, CPU%,
+// memory, disk, GPU%, GPU mem.
+func (p palette) procStyles(state string, cpu, disk, gpu float64, gpuMemZero bool) []lipgloss.Style {
+	k := procStylesKey{stateClass(state), loadClassID(cpu), rateClassID(disk), loadClassID(gpu), gpuMemZero}
+	if s := p.procStylesCache[k]; s != nil {
+		return s
+	}
+	gpuMem := p.value
+	if gpuMemZero {
+		gpuMem = p.dim
+	}
+	s := []lipgloss.Style{
+		p.value, // name
+		p.dim,   // pid
+		p.stateStyle(state),
+		p.loadStyle(cpu),
+		p.value, // memory (absolute usage, no severity scale)
+		p.rateStyle(disk),
+		p.loadStyle(gpu),
+		gpuMem,
+	}
+	p.procStylesCache[k] = s
+	return s
+}
+
+type appStylesKey struct {
+	cpu, disk, gpu uint8
+	gpuMemZero     bool
+	child          bool // expanded primary-process row (dim name/pid)
+}
+
+// appStyles returns the app-row (or expanded child-row) cell styles: name,
+// PID count, CPU%, memory, disk, GPU%, GPU mem.
+func (p palette) appStyles(cpu, disk, gpu float64, gpuMemZero, child bool) []lipgloss.Style {
+	k := appStylesKey{loadClassID(cpu), rateClassID(disk), loadClassID(gpu), gpuMemZero, child}
+	if s := p.appStylesCache[k]; s != nil {
+		return s
+	}
+	gpuMem := p.value
+	if gpuMemZero {
+		gpuMem = p.dim
+	}
+	name, pid := p.value, p.dim
+	if child {
+		name = p.dim
+	}
+	s := []lipgloss.Style{
+		name,
+		pid,
+		p.loadStyle(cpu),
+		p.value, // memory
+		p.rateStyle(disk),
+		p.loadStyle(gpu),
+		gpuMem,
+	}
+	p.appStylesCache[k] = s
+	return s
+}
+
+type svcStylesKey struct {
+	state, cpu uint8
+	enabled    bool
+}
+
+// svcStyles returns the service-row cell styles: name, state, PID, user,
+// enabled, CPU%, memory, description.
+func (p palette) svcStyles(state string, enabled bool, cpu float64) []lipgloss.Style {
+	k := svcStylesKey{stateClass(state), loadClassID(cpu), enabled}
+	if s := p.svcStylesCache[k]; s != nil {
+		return s
+	}
+	enabledStyle := p.dim
+	if enabled {
+		enabledStyle = p.green
+	}
+	s := []lipgloss.Style{
+		p.value, // name
+		p.stateStyle(state),
+		p.dim, // pid
+		p.dim, // user
+		enabledStyle,
+		p.loadStyle(cpu),
+		p.value, // memory
+		p.dim,   // description
+	}
+	p.svcStylesCache[k] = s
+	return s
 }
