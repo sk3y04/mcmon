@@ -31,6 +31,7 @@ type device struct {
 	hwmon  string
 	hasHwm bool
 	energy energyState
+	pmu    pmuState
 }
 
 // Collector implements gpu.GPUCollector and gpu.DRMBackend for xe and i915.
@@ -172,6 +173,16 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 
 		if d.driver == "xe" {
 			dyn.ClockMHz, dyn.MaxClockMHz = xeClocks(d.devDir)
+			// Device busy from the xe PMU (needs CAP_PERFMON). When it is
+			// unavailable UtilizationPct stays null and the aggregator falls
+			// back to the per-process fdinfo sum.
+			busy, warn := d.pmu.busy(d.st.ID, c.sysRoot, d.devDir)
+			if warn != "" {
+				c.warnOnce(d.st.ID+":pmu", "%s", warn)
+			}
+			if busy.OK {
+				dyn.UtilizationPct = busy
+			}
 		} else {
 			dyn.ClockMHz, dyn.MaxClockMHz, dyn.MemClockMHz = i915Clocks(d.st.CardPath.Or(""))
 		}

@@ -4,6 +4,7 @@ package collectors
 
 import (
 	"context"
+	"fmt"
 	"time"
 )
 
@@ -39,7 +40,7 @@ func Run[T any](ctx context.Context, c Collector[T], interval time.Duration, out
 	var seq uint64
 	emit := func() {
 		now := time.Now()
-		snap, err := c.Collect(ctx, now)
+		snap, err := safeCollect(ctx, c, now)
 		if ctx.Err() != nil {
 			return
 		}
@@ -70,4 +71,16 @@ func Run[T any](ctx context.Context, c Collector[T], interval time.Duration, out
 			emit()
 		}
 	}
+}
+
+// safeCollect contains a panicking collector. A monitor parses kernel data
+// owned by other users' processes; one bad snapshot must degrade to an error
+// on the feed, never take the whole process down.
+func safeCollect[T any](ctx context.Context, c Collector[T], now time.Time) (snap T, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("collector %s panicked: %v", c.Name(), r)
+		}
+	}()
+	return c.Collect(ctx, now)
 }

@@ -1,0 +1,50 @@
+ 1 Performance  2 Apps  3 Processes  4 Services                           testhost  up 3d 4h 5m  1s 
+  Name                      State         PID User     Enabled    CPU %    Memory Description       
+  app-gnome-shell@autostar… running        10 anima    yes          5.0 350.0 MiB —                 
+  cron.service              disabled        — —        no           0.0       0 B Periodic Command …
+  sshd.service              running       812 —        yes          0.0       0 B OpenSSH Daemon    
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+1-4 tabs · enter logs · u start · d stop · r restart · e enable · D disable · / filter · ? help · q…

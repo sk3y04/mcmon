@@ -2,6 +2,8 @@ package tui
 
 import (
 	"strings"
+
+	"charm.land/lipgloss/v2"
 )
 
 // col describes one table column.
@@ -63,6 +65,14 @@ func renderCell(s string, w int, right bool) string {
 	return PadRight(s, w)
 }
 
+// cellStyle returns the style for column j of r, or the zero style.
+func cellStyle(r row, j int) lipgloss.Style {
+	if j < len(r.styles) {
+		return r.styles[j]
+	}
+	return lipgloss.Style{}
+}
+
 // renderTable draws a header plus the visible slice of rows, keeping the
 // selected row on screen and marking it with the selection style.
 func (m Model) renderTable(cols []col, rows []row, height int) []string {
@@ -105,6 +115,7 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 	}
 	for i := start; i < len(rows) && len(out) < height; i++ {
 		r := rows[i]
+		selected := r.key == sel
 		var b strings.Builder
 		for j := range cols {
 			if j > 0 {
@@ -114,14 +125,21 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 			if j < len(r.cells) {
 				cell = r.cells[j]
 			}
-			b.WriteString(renderCell(cell, widths[j], cols[j].right))
+			rendered := renderCell(cell, widths[j], cols[j].right)
+			// Colour the padded cell so alignment is unaffected; skip it on
+			// the selected row, where a reset would end the reverse video
+			// halfway across the line.
+			if !selected {
+				rendered = cellStyle(r, j).Render(rendered)
+			}
+			b.WriteString(rendered)
 		}
 		marker := "  "
-		if r.key == sel {
+		if selected {
 			marker = "> "
 		}
 		line := marker + PadRight(b.String(), bodyW)
-		if r.key == sel {
+		if selected {
 			line = m.pal.sel.Render(line)
 		}
 		out = append(out, line)

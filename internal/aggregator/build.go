@@ -15,6 +15,12 @@ import (
 //
 // apps may be nil, in which case no app matching happens (--only=processes).
 // dedupe reports whether the visited-PID guard actually changed a total.
+//
+// Build OWNS Usage.GPUPct/GPUMemBytes of the given process map and mutates
+// them in place (recomputed from zero, so repeated calls are idempotent).
+// This is the single documented exception to snapshot read-onlyness; see the
+// models package doc. The caller must not share procs with another goroutine
+// while Build runs.
 func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *appmatch.Matcher, now time.Time) (table models.ProcessTable, dedupe bool) {
 	// 1. GPU merge: a straight sum across all vendors and devices, no clamp
 	// (spec 1.10). Encode/decode stay in the per-GPU process list only.
@@ -44,8 +50,9 @@ func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *ap
 	// 2. App matching.
 	matched := apps.Match(procs)
 
-	// 3. Per-app primary PIDs and merged usage. The naive total comes from the
-	// same pass, so the dedupe flag costs nothing extra.
+	// 3. Per-app primary PIDs and merged usage. The shared-visited pass also
+	// detects whether de-duplication changed a total; the exact naive total
+	// is only recomputed in the rare overlap case.
 	for i := range matched {
 		a := &matched[i]
 		var naive models.UsageStats

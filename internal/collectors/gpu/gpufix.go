@@ -1,4 +1,4 @@
-package aggregator
+package gpu
 
 import "github.com/example/mcmon/internal/models"
 
@@ -10,7 +10,9 @@ func minF(a, b float64) float64 {
 }
 
 // FixDevice implements the device-level fix-up (spec 1.5.4). It mutates d.
-// procs is the per-PID usage of THIS device only.
+// procs is the per-PID usage of THIS device only. It lives in the gpu package
+// (not the aggregator) so the collector layer does not depend on the
+// aggregation layer above it.
 func FixDevice(d *models.GPUDynamic, procs map[uint32]models.GPUProcessUsage) {
 	var sumGPU, sumEnc, sumDec float64
 	var sumMem uint64

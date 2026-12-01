@@ -547,3 +547,522 @@ Regression tests: `main.TestProcessTableIdlesWhenHidden`,
 `tui.TestTabSwitchPublishesProcessVisibility` (the flag follows tabs),
 `network.TestAddressRefreshReplacesNotAppends` (now exercises the sharded
 refresh), `gpu.TestSweepEveryThinsTheWalk` (sweep cadence).
+
+## NVIDIA visibility + Performance-tab GPU ordering
+
+**Problem.** The RTX 3090 was absent from mcmon on this host, and GPUs sat at
+the bottom of the Performance device list (below every disk and interface).
+
+**Root cause (NVIDIA).** The running binary was the no-NVML stub. NVML is
+opt-in behind `-tags nvml`, and on this Gentoo `-fno-plt` toolchain the tagged
+build died at exec (`undefined symbol: nvmlGpuInstanceGetComputeInstanceProfileInfoV`,
+exit 127) because go-nvml relies on `dlopen(RTLD_GLOBAL)` + lazy binding.
+Reproduced before fixing.
+
+**Built**
+
+- `internal/collectors/gpu/nvidia/link.go` (tagged `cgo && nvml && !nonvml`):
+  `#cgo LDFLAGS: -lnvidia-ml` adds a `DT_NEEDED` entry so every symbol resolves
+  at load time. The tagged build now starts without `LD_PRELOAD`.
+- `Makefile`: `make build` auto-enables `-tags nvml` when `ldconfig -p` reports
+  `libnvidia-ml.so.1` (override `NVML=0`/`NVML=1`); `make gate` additionally
+  builds the tagged binary and proves it *starts* (`--version`). Hosts without
+  the library keep the stub, so "runs with no NVIDIA stack" still holds.
+- `internal/tui/performance.go`: `devices()` now orders CPU, memory, **GPUs**,
+  disks, network — GPUs directly below memory.
+
+**Verified (live, this host).** `make build` → `./mcmon --dump-json --only=gpu`
+lists all three GPUs (RTX 3090 `0000:01:00.0` + 2 × Arc Pro B60), no warnings.
+Cross-check vs `nvidia-smi`: VRAM total 24576 MiB exact; used 1327.6 vs 1328
+MiB, temp 38 vs 38.19 °C, power 39.923 vs 39.92 W, fan 50 %, clock 615 MHz —
+all within sampling jitter. `NVML=0` rebuild still yields the stub (2 GPUs +
+the "not compiled in" warning). Gate: gofmt/vet/build/CGO_ENABLED=0/test -race
+all clean, plus `nvml tagged build: starts ok`.
+
+Regression tests: `tui.TestPerformanceDeviceOrder` (pins CPU→mem→GPU→disk→net;
+confirmed RED on the old order before the fix), goldens
+`performance_{80x24,120x40}.txt` regenerated. Decision P2-1 updated.
+
+## Responsive Performance layout, grouped list, semantic colour
+
+**Problem.** On a portrait terminal the Performance tab kept the 2/3 : 1/3
+split, so both panes were ~46 columns: GPU labels were cut to
+`GPU 1  NVIDIA GeForce R…`, the inspector lost every value after the label
+column, and the device list repeated `Disk `/`Net ` prefixes on every row.
+
+**Built**
+
+- `renderPerformance` now branches on `width < 110 || height > width`:
+  the inspector gets the full width on top (38 % of the body height, clamped
+  to 12-24 lines and at most `height-5`), the scrollable list takes the rest.
+  Wide landscape terminals keep the side-by-side split.
+- Both panes are framed with `lipgloss.RoundedBorder()` runes in muted gray;
+  the active (list) pane's title is bold. `pane()` pads/truncates every content
+  line to the exact inner width with ANSI-aware truncation
+  (`charmbracelet/x/ansi`, promoted from an indirect dependency).
+- Inspector: CPU and GPU metrics render as a two-column grid when the pane is
+  ≥ 65 columns wide (labels 12 cells), so stacked panes spend their width on
+  values instead of trailing blanks. GPU rows are emitted conditionally: no
+  `gtt`/`gtt graph` without GTT support, no fan/temp/power/pcie/mem-clock rows
+  without readings. `top processes by GPU %` now shows
+  `PID  GPU %  VRAM  NAME`.
+- List: `SYSTEM`, `GPUS`, `DISKS`, `NETWORK` section headers replace the row
+  prefixes; virtual/container interfaces (`veth*`, `br*`, `docker*`, `virbr*`,
+  `vnet*`, `tap*`, `tun*`, `lo`, …) collapse behind
+  `▸ Virtual / Docker (N)   <total rate>` while `en*`/`eth*`/`wl*`/
+  `tailscale*`/`wg*` stay visible. `v` toggles the group, `enter`/`space` do
+  the same, and `i` hides idle disks/NICs (kept visible if selected). The list
+  scrolls to keep the cursor on screen and `h`/`l` skip rows the filters hid.
+- Palette: structure (labels, borders, tabs) uses ANSI grey 8 / default
+  foreground so it follows the theme; severity accents (green low, yellow
+  busy, red >80 % or >75 °C, cyan rates) and sparkline categories (CPU blue,
+  memory magenta, GPU green, disk yellow, network cyan, gray when flat) use
+  xterm 256-colour indexes, because some themes map ANSI 0-15 to greys and
+  would erase the semantics. `MCMON_COLOR=theme` (or `ansi`, `16`) switches
+  the accents back to ANSI 0-15. Help line lists `v`/`i`/`enter`.
+
+**Verified**
+
+- `go build ./...`, `go vet ./...`, `gofmt -l .` (empty): clean.
+- `go test ./...` and `make gate` (adds `-race`, `CGO_ENABLED=0` build and the
+  NVML tagged build start): all packages pass, `test -race: ok`,
+  `nvml tagged build: starts ok`.
+- New tests: layout mode per size, pane/border presence, section headers with
+  no old prefixes, virtual collapse + `v`/`enter`/`space`, idle filter, GPU
+  field omission (RTX 3090 and the sensorless Arc), the two-column grid, the
+  process-name table, severity thresholds, resize round-trip, and list
+  scrolling to the last device. Goldens regenerated and a new
+  `performance_100x50.txt` portrait frame added.
+- Live: `make build` + `./mcmon` under a pty for 4 s — no panic, borders and
+  section headers on screen (80-column stacked layout).
+- Live colour: `TERM=foot ./mcmon` emits `38;5;196/46/220/39/201/51` accents;
+  with `TERM=xterm` and `TERM=linux` Bubble Tea downconverts them to
+  `91/92/95` SGR, so the accents degrade instead of disappearing. The capture
+  is checked with a colour-sequence grep, not by eye.
+
+**Non-claims.** No physical portrait monitor was available; the breakpoint and
+clamp were exercised through sizes 60x20 … 120x70. Terminal rows below 15 still
+show the pre-existing "terminal too small" screen. The inspector truncates its
+tail below 12 rows rather than scrolling (the list is the scrollable pane): at
+80x24 the CPU detail stops after `virt`, by design.
+
+## Muted accents + Firefox/Steam attribution
+
+**Problem.** The first 256-colour accents (196/46/220) read as neon, and the
+Apps tab showed only VSCodium (cgroup) and Foot (exe) while Firefox and Steam
+were missing on this host.
+
+**Root causes.** (1) Colour taste: the xterm cube's pure primaries are
+glaring over a dark, mostly monochrome desktop. (2) Firefox: the desktop entry
+here is `firefox-bin.desktop`, its command is `/usr/bin/firefox-bin` (a
+wrapper) while the running exe is `/opt/firefox/firefox-bin`; `execExceptions`
+then redirected the basename `firefox-bin` to a `firefox` app that is not
+installed, and the direct basename match was never attempted. (3) Steam: the
+desktop entry runs `steam.sh` under bash, so both the exe and `comm` are
+`bash`; nothing tied the process to `steam.desktop`.
+
+**Built**
+
+- `internal/tui/styles.go`: accents are now muted xterm indexes
+  (red 167, green 71, yellow 179, blue 67, magenta 132, cyan 72); structure
+  stays ANSI grey 8 / default foreground. `MCMON_COLOR=theme` still selects
+  ANSI 0-15.
+- `internal/aggregator/appmatch/match.go`: `matchProcess` now tries the
+  executable's basename directly before `execExceptions`, and when the
+  executable yields no app it falls back to argv (`argv[0]` as a script,
+  `argv[0]` interpreter + `argv[1]` script, `.sh`/`.py`/… stripped) and
+  matches those names against installed app basenames. The cache still covers
+  executable→id verdicts; the argv fallback only runs on a miss.
+
+**Verified (live).** `./mcmon --dump-json --only=processes,apps` now lists
+`codium` (cgroup, 4 pids), `firefox-bin` / "Mozilla Firefox (bin)" (exe,
+19 pids — all firefox-bin processes), `foot` (exe, 3 pids) and `steam` (exe,
+4 pids — the `/usr/bin/steam` shell chain and the steamrt64 binary). No
+unrelated bash process was attributed. `go build ./...`, `go test ./...`,
+`go vet`, `gofmt -l` clean; `make gate` (race, CGO_ENABLED=0, NVML start)
+passes.
+
+Regression tests: `appmatch.TestBinaryNamedDesktopEntryBeatsException`
+(exe basename wins over the stale exception), `appmatch.TestWrapperScriptMatchesByArgv`
+(both script invocation forms, and an unrelated shell stays unmatched),
+`tui.TestAccentPaletteModes` updated to the muted index.
+
+## Semantic colour on Apps, Processes and Services
+
+**Problem.** Only the Performance tab carried colour; the three table tabs were
+plain text, so hot processes/apps and failed services were invisible at a
+glance.
+
+**Built**
+
+- `row` gained an optional `styles []lipgloss.Style` parallel to `cells`.
+  `renderTable` styles the padded cell (alignment stays exact) and leaves the
+  selected row plain, because a nested SGR reset would end the reverse-video
+  highlight mid-line.
+- Processes: PID grey; state green when running, red for zombie/dead, yellow
+  for stopped, grey for sleeping; CPU % and GPU % on the load scale; disk rate
+  cyan when moving; GPU memory grey at zero.
+- Apps: PID count grey; CPU/GPU % on the load scale; disk cyan; GPU memory grey
+  at zero; expanded child rows use grey names.
+- Services: state green/red/yellow/grey as above, "Enabled" green for yes and
+  grey for no, PID/user/description grey, CPU % on the load scale. Log-drawer
+  lines containing error/fail/crit are red and warnings yellow.
+- Memory columns stay neutral: there is no cross-process percentage scale to
+  colour them against, so colouring them would invent a severity.
+
+**Verified.** `go build ./...`, `go test ./...`, `go vet`, `gofmt -l` clean.
+A scripted pty run cycling tabs 2→3→4 under `TERM=foot` exits 0, no panic, and
+the capture contains `38;5;71/179/72/132/67` accents (muted palette, no neon
+196). New tests `tui.TestOtherTabsUseSemanticColours` (red hot process, green
+app/service rows, selected row stays plain) and
+`tui.TestColouredTablesKeepLayout` (ANSI-stripped text and row widths are
+identical to the NO_COLOR render on all three tabs).
+
+## ZFS pool grouping + per-pool top disk-I/O processes
+
+**Idea (user).** Collapse the ZFS RAID member disks into one section/row, and
+show the processes using the most of the pool's resources in the inspector.
+
+**Built**
+
+- `internal/models/zfs.go` (new, non-VERBATIM): `ZFSPool{Name, State, Layout,
+  Members}`. Members are whole-disk kernel names matching `DiskSnapshot.ID`.
+  Deliberately outside the byte-stable `--dump-json` Dump contract; the
+  VERBATIM models and `runner.go` are untouched (SPEC §3 "create verbatim, then
+  extend" — the extension goes in new files/types).
+- `internal/collectors/zfs` (new): topology of imported pools from
+  `zpool status -P`, resolving each by-id leaf → partition → parent block
+  device. Mirrors the service-log exec pattern (5 s `CommandContext` timeout,
+  warn-once on failure, degrade to absent). Two injectable seams (`StatusFn`,
+  `EvalFn`) keep the parser hermetic. `wholeDisk` short-circuits names present
+  under `sysRoot/block` and only strips a trailing partition number from
+  letter-stem disks, so `nvme0n1`/`md0`/`zram0` are never mangled.
+- `cmd/mcmon/main.go`: a `zfs` source + `Feeds.ZFS` channel started only when
+  the disk domain is enabled, on a 10 s cadence (topology changes rarely)
+  independent of the 1 Hz disk counters.
+- TUI: `ZFSMsg`/`Feeds.ZFS`/`zpools`/`expandZFS`; `DiskMsg` pushes rings for
+  both `disk` and `zfs` so pool aggregates graph at disk cadence. `devices()`
+  emits one selectable `▸ ZFS <name>  <layout>  N disks` row in place of its
+  members (value = aggregate read+write rate); `z` expands the indented members
+  beneath it (`▾`), default collapsed. Non-member disks are unaffected. The
+  pool row is selectable (unlike the virtual-NIC summary), so its inspector is
+  always reachable; the cursor follows the logical device across the toggle.
+- `zfsDetail` inspector: state, layout, disk count, busiest member, aggregate
+  read/write + sparklines, summed raw capacity, member list, and a top-5
+  process list ranked by disk I/O.
+
+**Honest limitation (labelled in the UI).** The kernel exposes no per-process
+per-pool attribution: `/proc/<pid>/io` is device-agnostic and the `objset-*`
+kstats are per-dataset, not per-PID. The process list therefore ranks
+system-wide disk I/O and is captioned "(system-wide disk I/O; no per-pool
+attribution)" rather than implying pool-specific accounting.
+
+**Verified.** `gofmt -l` clean; `go vet ./...`, `go build ./...`,
+`CGO_ENABLED=0 go build ./...` all 0; `go test -race ./...` all ok (zfs, tui,
+cmd included). New tests: `collectors/zfs` (parser, by-id resolution, partition
+stripping, degradation) and `tui.TestZFS*` (collapse, aggregate stats,
+expand/collapse cursor, process ranking, ring cadence, idle filter). Live pty
+run against this host's `tank` (raidz2, 8 leaves sda–sdh): the DISKS section
+shows one `▸ ZFS tank  raidz2  8 disks` row (nvme0n1/nvme1n1/sdi/sdj stay
+individual); the inspector reads state ONLINE, layout raidz2, 8 disks, raw size
+21.8 TiB, members sda…, and real top disk-I/O processes (mongod 16.2 KiB/s, node
+3.8 KiB/s); `z` expands to `▾` with indented sda–sdg rows.
+
+**Deviations / non-claims.** The performance goldens were already stale relative
+to the sectioned side-by-side layout (modified in the working tree before this
+phase); `UPDATE_GOLDEN=1` regenerated them to match the current code — the
+ZFS-specific delta is the `z zfs` footer hint. Pool busy% is the busiest member,
+not a kernel pool-wide utilisation; raw size is the sum of member capacities,
+not `zpool list` usable space. No per-pool process accounting is claimed.
+`scripts/cpu-budget.sh` was not re-run for the 10 s zfs cadence (one `zpool
+status` exec per 10 s; negligible, but unmeasured).
+
+## Top CPU & memory processes in the Performance inspectors
+
+**Idea (user).** Show the top processes by CPU and by memory in the Performance
+tab, like the GPU/ZFS inspectors already do.
+
+**Built.** A shared `topUsageProcs(table, byCPU)` ranks the system-wide process
+table by `Usage.CPUPct` (CPU inspector) or `Usage.MemoryBytes` (memory
+inspector), highest first, pid-ascending tiebreak, capped at five, skipping nil
+entries and zero values of the ranked metric. `appendTopProcs` adds a budgeted
+section (blank + heading + column header + rows), kept whole or omitted when the
+pane is too short — the same tail rule as `gpuDetail`. The CPU inspector places
+it after the metric grid and before the per-thread grid (so it wins scarce
+height); the memory inspector appends it after the kv rows. Columns: CPU =
+PID/CPU %/MEM/NAME, memory = PID/MEM/CPU %/NAME; names resolve through
+`DisplayName`. `memDetail` gained a height parameter.
+
+**Verified.** gofmt clean; vet/build/CGO=0 build 0; `go test -race ./...` all ok.
+New `tui.TestTopUsageProcs*` (ranking, cap+tiebreak), `TestCPUDetailTopProcesses`,
+`TestMemDetailTopProcesses`, `TestTopProcsHeightBudget`. Performance goldens
+regenerated (the CPU inspector now carries the process list; fixed-height frames
+displace blank rows). Live pty on this host: the memory inspector ranks real
+consumers (vLLM workers 6.6/6.5 GiB, python3 2.4 GiB); the CPU inspector ranks
+firefox/mango/mcmon by CPU%.
+
+**Non-claims / behaviour.** CPU% is a delta, so on the Performance tab — where
+the process table runs at reduced cadence (P11-2) — the CPU list shows
+"(no processes)" until two samples land; memory RSS is absolute and populates
+immediately. This is the existing process-table cadence, not a new delay. The
+list is system-wide (the CPU/memory inspectors are not per-device), so no
+attribution caveat is needed unlike ZFS.
+
+**Stacked-layout follow-up (user).** On a portrait terminal the inspector was a
+fixed 38% of the height (capped at 24 rows), which truncated the new process
+list; sizing it per-device then made the pane jump when switching resources.
+The stacked inspector now uses one stable height for every resource — the
+taller of the CPU/Memory inspectors (`max(len(cpuDetail),len(memDetail))+2`),
+independent of the selection — so the top-process list fits and the pane does
+not resize on h/l. Shorter resources pad with blank rows; the device list keeps
+a 14-row minimum and scrolls to the selection. Tiny terminals fall back to the
+previous clamps. Verified live at 100×45: the Devices border stays at the same
+line across CPU/Memory/GPU/Disk, and the Memory inspector shows all five
+RSS-ranked processes; `TestStackedInspectorFitsTopProcesses` and
+`TestStackedInspectorHeightStable` pin it; the 100×50 golden regenerated.
+
+## Intel GPU device utilisation via the xe PMU (user)
+
+**Problem.** Intel GPUs showed every metric except utilisation. Root cause: the
+spec derives Intel utilisation only from the per-process DRM fdinfo sum
+("Intel has no device counter", §1.5.4), and the actual Arc B60 workload (VLLM,
+~24 GiB VRAM) runs as **root** while mcmon runs as the unprivileged user, so
+`/proc/<root-pid>/fd` is EACCES (1031 pids unreadable) and those processes'
+GPU usage is never summed → utilisation reads 0. Memory/clock/power/temp still
+worked because they come from device-level sysfs/hwmon/ioctl. A probe confirmed
+the kernel exposes a real device busy counter via the xe PMU
+(`engine-active-ticks`/`engine-total-ticks`) but `perf_event_open` is denied
+unprivileged (`perf_event_paranoid=2`, no caps).
+
+**Fix.** New `internal/collectors/gpu/intel/pmu.go` reads the xe PMU device busy
+counter: `busy% = Δactive*100/Δtotal` in the GPU clock domain (the same ratio as
+the fdinfo cycle counters), summed over the render+compute engine classes
+(rcs=0, ccs=4) to match `MapXe`'s `GPUPct = rcs+ccs`, clamped to 100. Each
+class's Δactive/Δtotal is **aggregated across all GTs** (the Arc Pro B60 exposes
+gt0 + gt1; GT0-only would undercount), with GT indices discovered from
+`tile*/gt*` sysfs. The reader opens the counter fds once per (GT,class) and diffs
+cumulative counters each sample; first sample primes, counter regression/zero
+interval rebases. `SampleDevices` sets `UtilizationPct` from it, so
+`aggregator.FixDevice` takes the `max(device, process_sum)` branch. The PMU
+directory is `/sys/bus/event_source/devices/xe_<pdev ':'→'_'>` (function dot
+kept); the event codes and `type` are read from sysfs, the engine class is
+encoded in config bits 20-27 and the GT index in bits 60-63 per the PMU
+`format/`.
+
+**Privilege + degradation.** Reading the PMU needs CAP_PERFMON (or
+`perf_event_paranoid <= 1`). Without it the reader stays unavailable,
+`UtilizationPct` stays null and the collector falls back to the per-process sum,
+emitting a one-shot warning naming CAP_PERFMON. Enable with `make cap` (runs
+`doas setcap cap_perfmon+ep ./mcmon`; override the privilege tool with
+`PRIV=...`). `make build` strips file caps, so re-run `make cap` after rebuilding.
+
+**Verification.** Nine unit tests (`pmu_test.go`) cover the delta math, config
+encoding (class<<20, gt<<60), GT discovery, dual-GT aggregation, clamping,
+counter-regression rebase, permission denial (one-shot warning) and a missing
+PMU (silent). Gate green: gofmt/vet/CGO0 build clean, `go test -race ./...`
+passes. Verified live unprivileged: both Arc cards fall back to `process_sum`
+and emit the CAP_PERFMON warning; clock/memory unaffected. Verified live
+**privileged** (`make cap`, cap_perfmon=ep): under root VLLM load the Arc cards
+read 0% idle → ~57% → ~99.99% (src=device), tracking `perf stat`'s
+engine-active-ticks/total-ticks exactly; VRAM (12.5/24 GiB), temp (73 °C), fan
+(2537 RPM), power (117 W) and clock (2400 MHz) all report alongside.
+
+**Non-claims.** i915 keeps the per-process sum (its PMU has no equivalent
+engine-active-ticks pair). The headline busy is render+compute (COPY/VIDEO
+excluded); a pure media workload would not raise it.
+
+## Performance Overview: CPU, memory and every GPU on one screen (user)
+
+**Problem.** The Performance tab could only show one device at a time: the device
+list plus a single inspector. Comparing CPU with memory and two or three GPUs
+meant switching rows and losing the other graphs.
+
+**Built.** A second mode for the same tab, in `internal/tui/overview.go`:
+`o` toggles it, the tab label becomes `1 Performance: Overview`, and the help
+bar swaps `o overview` for `o details`. Cards are rounded, self-contained panes:
+
+- **CPU** — utilisation with a meter and the live sparkline, frequency + source,
+  1/5/15-minute load, temperature and socket/thread/process summary, and a
+  per-core meter grid (two columns, row-major, at most four rows, with a
+  `… N more threads` elision) when the row budget has space.
+- **Memory** — used/total in GiB with the percentage, a meter, the history
+  sparkline, the cached/buffers/available breakdown and swap when configured.
+- **One card per GPU** — index and name, utilisation with meter and sparkline,
+  VRAM used/total with its own meter, and a compact inline stats row
+  (`83.0 °C · 337.8/350.0 W · 1695 MHz · 96 %`) built only from sensors the
+  device actually exposes; GTT, fan and power never appear as dash placeholders.
+
+Layout follows the existing breakpoint (`width < 110 || height > width`): one
+card per row at full width in portrait, two per row with a one-cell gutter in
+landscape, and an odd final GPU on its own full-width row. When the frame is
+taller than the body the Overview scrolls (`j/k` focus with automatic reveal,
+`pgup/pgdn`, mouse wheel) — mouse reports are requested from the terminal only
+while the Overview is on screen. `enter` on a card closes the Overview and puts
+the device cursor on that card's device, so the Detail inspector opens on it.
+
+Styling reuses the existing palette: grey borders/labels and idle values, the
+category accents for sparklines (CPU blue, memory magenta, GPU green), load
+severity for meters (green ≤50 %, yellow 50–80 %, red >80 %) and the temperature
+scale for GPU temps. The focused card gets a lifted border plus a `▸` title
+marker, so focus survives `NO_COLOR` and grey-only themes.
+
+Live data comes from the same `m.cpu`/`m.mem`/`m.gpus` snapshots and the same
+ring buffers the detail view uses: no extra polling and no second history.
+
+**Verification.** Sixteen new tests in `internal/tui/overview_test.go` cover the
+toggle and mode indicator, `o` being inert on other tabs, every card rendered
+once, the responsive grid (side-by-side top row in landscape, stacked in
+portrait, full-width odd GPU), `enter` → device selection for CPU/memory/GPU,
+scrolling and focus reveal across five cards at 80x24/60x20/100x30, the wheel
+binding, sensor omission on a card without VRAM/temp/fan, live repaint + ring
+cadence on a `CPUMsg`, cell-exact geometry (every body row exactly `width`
+cells, exact height) at seven sizes, resize round-trips, meter width/severity,
+colour semantics on a 256-colour terminal, the `▸` marker under `NO_COLOR`, and
+GPU-set shrinkage clamping the focus. Two golden frames
+(`performance_overview_120x40.txt`, `performance_overview_100x50.txt`) pin the
+output. `make gate` is green (gofmt, vet, `go build ./...`,
+`CGO_ENABLED=0` build, `go test -race ./...`, nvml tagged build starts).
+Verified live with the real collectors over a pty at 120x40, 100x60 and 80x24:
+the cards show this host's Threadripper PRO 5955WX figures, RTX 3090 and both Arc
+Pro B60s (VRAM ~22 GiB, 60–67 °C, 41 W, ~1200 MHz, fans), and `j/k` scrolls the
+80x24 portrait layout to the focused card.
+Harness note: `pyte` (used for the pty frames) does not implement `CSI S`
+(scroll up), which Bubble Tea's renderer emits to shift unchanged rows. A
+captured scrolled frame then shows ghost text from earlier frames; expanding
+`CSI n S` into `n` × `IND` before feeding the emulator yields the coherent
+frame, which is what any real terminal renders.
+
+**Non-claims.** The Overview shows the live devices only — it ignores the list
+filters, the idle filter and the virtual-interface collapse, which still apply to
+the Detail list. The card grid is top-aligned and not stretched, so a very tall
+terminal leaves blank rows under the last card. Per-core coverage is capped at
+eight threads (four rows × two columns) with an explicit elision. Wheel
+scrolling is covered by an injected `tea.MouseWheelMsg` plus the pty run, not by
+a pointer-automation test.
+
+## Performance Overview: fill the screen with detail (user)
+
+**Problem.** On a portrait side display (768×1360 px, ~90×75 cells) the Overview
+used only the top ~25 of 73 body rows: the cards carried their minimum content
+and the rest of the screen stayed blank, so the mode was less useful the more
+space it was given.
+
+**Built.** The card set is now driven by a content budget the layout chooses for
+the screen:
+
+- **Budgets.** `overviewFrame` binary-searches the largest per-row content
+  budget whose frame still fits the body (content length is monotonic in the
+  budget), then splits any rows the cards cannot absorb evenly across the rows
+  so the grid ends at the footer instead of leaving a tail. The old behaviour is
+  preserved on small screens: the six-line minimum budget is used and the frame
+  scrolls.
+- **CPU tails.** kernel % (+ package power), L1/L2/L3 caches, governor / scaling
+  driver / EPP, and base clock + virtualisation + uptime, plus the per-thread
+  grid expanded to every thread the budget allows (heading names how many are
+  shown, e.g. `per-core (first 30 of 32)`).
+- **Memory tails.** free, modified, standby, dirty, zram (orig/compressed),
+  zswap, ZFS ARC and hugepages; the swap row gained its percentage.
+- **GPU tails.** VRAM history sparkline, memory clock (cur/max), encoder/decoder
+  load, PCIe link (gen × lanes, max) and PCIe I/O, GTT used/total with its own
+  meter on drivers that expose it, and the driver name + PCI address.
+- **Process tails.** Every card ends with a compact `top processes` table
+  (PID, metric, name; up to 12 rows) ranked by its own metric — CPU% on the CPU
+  card, resident size on memory, GPU% on a GPU card. Clients that hold a DRM fd
+  at 0 % are filtered out of GPU tails.
+- **Layout fixes found while filling.** The label column widened to nine cells
+  and labels are no longer truncated (`modified`, `enc/dec`, `vram hist` used to
+  render as `modif…`), and the process value column widened to fit `300.0 MiB`.
+
+**Verification.** Two new tests: `TestOverviewFillsTallScreen` (92×66 — a 768×1360 px window at the host
+font — 90×75, 96×80 and 100×90 portrait, plus 120×60 landscape — the frame fills the body to within a row,
+never overflows, exposes the expanded sections, and every body line is exactly
+the terminal width) and `TestOverviewCardExpansionIsBudgeted` (content never
+exceeds its budget, never shrinks as the budget grows, and a large budget yields
+a ≥20-line CPU card so the fill is actually possible). The geometry matrix and
+the goldens now include 90×75; `performance_overview_90x75.txt` pins the tall
+layout with a 32-thread CPU. `make gate` green. Verified live at 96×80 with the
+real collectors: the grid reaches the footer with per-core (first 30 of 32),
+the meminfo breakdown, real top processes (VLLM workers, witcher3.exe) and both
+Arc Pro B60 cards at 22.4/23.9 GiB.
+Harness note: the renderer also uses `CSI T` (scroll down) alongside `CSI S`
+when shifting rows inside a scroll region, and `pyte` implements neither; the
+pty capture showed impossible interleaved cards until both were expanded into
+`IND`/`RI` before feeding the emulator.
+
+**Non-claims.** Cards still ignore the list filters and idle hiding. A device
+with very few sensors (a GPU with neither VRAM nor temperature) keeps a short
+card and the stretch pads it with blank rows rather than inventing values. The
+process tail is capped at 12 rows and comes from the 5 s process table used on
+non-process tabs. GPU top-process rows show the percentage only, not per-process
+VRAM.
+
+## Performance Overview: every core with its temperature (user)
+
+**Problem.** The core grid elided threads once the card ran out of room and
+carried no temperature at all, so a 32-thread machine showed "first N of 32"
+with no per-core thermal picture; the GPU cards also spent rows on PCIe and
+driver identity that belong in the Detail view.
+
+**Built.**
+
+- **All cores.** The per-thread grid is built before the card's other tails, so
+  the facts and process sections only use what is left. Columns adapt to the
+  card: three on wide cards (≥84 cells), two otherwise, one below 40 cells —
+  a 92×66 portrait card fits all 32 threads in 11 rows.
+- **Per-core temperature.** `models.CPUSnapshot.PerThreadTempC` is filled from
+  drivers that publish per-core channels (Intel coretemp `Core N`, mapped to
+  logical CPUs through `topology/core_id` so SMT siblings share their core's
+  reading). The grid prints `cpuN ███ 21.6% 45°C`, with the temperature on the
+  same green/yellow/red scale as every other reading. On package-only platforms
+  (this host's k10temp exposes Tctl/Tdie/Tccd, not cores) the package value is
+  repeated on each row and the heading says `per-core · package temp`; with no
+  temperature at all the column is dropped rather than padded with dashes.
+- **GPU cards** no longer print PCIe link, PCIe I/O or the driver/PCI address;
+  they carry utilisation, VRAM (+ history), memory clock, encode/decode and GTT
+  where supported. The Detail inspector is unchanged.
+
+**Verification.** New collector test `TestReadTempsPerCore` builds a coretemp
+fixture with a package and two cores over four SMT CPUs and checks the
+topology mapping (41/41/43/43 °C from 41/43) plus the k10temp path (package 78,
+no per-core slice). New UI tests `TestOverviewCoreGridShowsEveryCoreAndTemp`
+(32 cores present, one temperature each, labels distinguish real per-core
+sensors from the package fallback, every grid line fits the card) and
+`TestOverviewCoreGridWithoutTemp` (no sensor → no °C, no dash placeholder).
+The fill test now also asserts all 32 cores are listed at every size it
+covers. `make gate` green. Verified live at 92×66 (a 768×1360 px window at the
+host font): all 32 cores in three columns with temperatures, CPU facts and top
+processes, the meminfo breakdown, and both Arc cards without PCIe/driver rows —
+the frame still ends exactly at the footer.
+
+**Non-claims.** This host's Threadripper exposes no per-core sensors, so its
+live capture shows the labelled package value on every core row; the per-core
+path is covered by the coretemp fixture, not by this machine's hardware.
+Per-core temperatures are refreshed at the CPU cadence (1 s) like the rest of
+the card. The grid still elides threads if the card is shorter than the core
+count, and then names the count in the heading.
+
+## Performance Overview: six-plus memory consumers (user)
+
+**Problem.** The memory card's process tail could never exceed five rows: the
+shared `topUsageProcs` helper truncates to the detail panes' top-5 budget, and
+the meminfo breakdown was appended before the tail, so a tall card spent its
+rows on `free`/`standby`/`zram` and stopped the list at five.
+
+**Built.** `topUsageProcsN(table, byCPU, n)` is the parameterised ranker;
+`topUsageProcs` stays its top-5 wrapper for the detail inspectors. Overview
+cards ask for 12 candidates. The memory card now reserves six rows (plus the
+`top processes` heading) for the tail *before* the breakdown: the breakdown
+takes what is left, then the tail grows back up to 12 rows. Screens too short
+for six still show the headline and whatever fits, never more than the budget.
+
+**Verification.** `TestOverviewMemoryShowsAtLeastSixProcesses`: at 92×66 (a
+768×1360 px window), 90×75 and 96×80 the rendered memory card lists at least
+six named processes, a 12-line budget still yields six (head + heading + six),
+and shrinking budgets (6/8/10) keep the headline without overflowing. Gate
+green. Live at 92×66 the memory card lists nine consumers (python3.13, both
+VLLM workers, witcher3.exe, python3, VLLM::EngineCore, python, llama-server,
+jellyfin) alongside the full breakdown.
+
+**Non-claims.** The cap is 12 rows per card; on a screen that cannot hold six
+alongside the other cards the tail is shorter, and the detail panes keep their
+top-5 list.

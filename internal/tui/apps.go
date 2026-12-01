@@ -3,6 +3,9 @@ package tui
 import (
 	"fmt"
 	"sort"
+	"strings"
+
+	"charm.land/lipgloss/v2"
 
 	"github.com/example/mcmon/internal/models"
 )
@@ -34,6 +37,10 @@ func (m *Model) appRows() []row {
 		if !m.appMatches(a) {
 			continue
 		}
+		gpuMem := m.pal.value
+		if a.Usage.GPUMemBytes == 0 {
+			gpuMem = m.pal.dim
+		}
 		rows = append(rows, row{key: a.ID, cells: []string{
 			Truncate(a.Name, 40),
 			fmt.Sprintf("%d", len(a.PIDs)),
@@ -42,6 +49,14 @@ func (m *Model) appRows() []row {
 			FormatRate(a.Usage.DiskBps),
 			FormatPct(a.Usage.GPUPct),
 			FormatBytes(a.Usage.GPUMemBytes),
+		}, styles: []lipgloss.Style{
+			m.pal.value, // name
+			m.pal.dim,   // pid count
+			m.pal.loadStyle(a.Usage.CPUPct),
+			m.pal.value, // memory
+			m.pal.rateStyle(a.Usage.DiskBps),
+			m.pal.loadStyle(a.Usage.GPUPct),
+			gpuMem,
 		}})
 		if !m.apps.expanded[a.ID] {
 			continue
@@ -52,6 +67,10 @@ func (m *Model) appRows() []row {
 				continue
 			}
 			u := p.Usage
+			childGPU := m.pal.value
+			if u.GPUMemBytes == 0 {
+				childGPU = m.pal.dim
+			}
 			rows = append(rows, row{key: fmt.Sprintf("app:%s:%d", a.ID, pid), cells: []string{
 				"  └─ " + Truncate(DisplayName(p), 36),
 				fmt.Sprintf("%d", pid),
@@ -60,6 +79,14 @@ func (m *Model) appRows() []row {
 				FormatRate(u.DiskBps),
 				FormatPct(u.GPUPct),
 				FormatBytes(u.GPUMemBytes),
+			}, styles: []lipgloss.Style{
+				m.pal.dim,
+				m.pal.dim,
+				m.pal.loadStyle(u.CPUPct),
+				m.pal.value,
+				m.pal.rateStyle(u.DiskBps),
+				m.pal.loadStyle(u.GPUPct),
+				childGPU,
 			}})
 		}
 	}
@@ -88,6 +115,9 @@ func numLess(a, b float64, reverse bool) bool {
 }
 
 func (m Model) renderApps() string {
+	if m.restricted() && m.opts.Feeds.Proc == nil {
+		return m.pal.dim.Render("apps domain disabled (--only)")
+	}
 	cols := []col{
 		{title: "Name", weight: 34},
 		{title: "PIDs", weight: 7, right: true},
@@ -106,12 +136,5 @@ func (m Model) renderApps() string {
 }
 
 func stringList(lines []string) string {
-	out := ""
-	for i, l := range lines {
-		if i > 0 {
-			out += "\n"
-		}
-		out += l
-	}
-	return out
+	return strings.Join(lines, "\n")
 }

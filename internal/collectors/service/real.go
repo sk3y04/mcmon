@@ -3,7 +3,6 @@ package service
 import (
 	"context"
 	"fmt"
-	"strings"
 	"sync"
 
 	"github.com/godbus/dbus/v5"
@@ -15,8 +14,6 @@ const (
 	systemdDest  = "org.freedesktop.systemd1"
 	managerPath  = "/org/freedesktop/systemd1"
 	managerIface = "org.freedesktop.systemd1.Manager"
-	unitIface    = "org.freedesktop.systemd1.Unit"
-	serviceIface = "org.freedesktop.systemd1.Service"
 	propsIface   = "org.freedesktop.DBus.Properties"
 )
 
@@ -53,14 +50,31 @@ func dial(connect func() (*dbus.Conn, error)) (systemdAPI, error) {
 	return b, nil
 }
 
-// pump converts godbus signals into busSignal values and drops (rather than
-// blocks) when the consumer is behind.
+// pump converts godbus signals into busSignal values. On overflow it forces a
+// reconcile (full re-list + property re-read) instead of silently losing the
+// change; the periodic backstop in backend.refresh covers even a dropped
+// reconcile. It exits when the connection closes.
 func (b *dbusBackend) pump(ch <-chan *dbus.Signal) {
-	for s := range ch {
+	ctx := b.conn.Context()
+	for {
+		var s *dbus.Signal
+		select {
+		case <-ctx.Done():
+			return
+		case sig, ok := <-ch:
+			if !ok {
+				return
+			}
+			s = sig
+		}
 		var sig busSignal
 		switch s.Name {
 		case managerIface + ".UnitFilesChanged", managerIface + ".Reloading":
 			sig = busSignal{Kind: signalReload}
+		case managerIface + ".UnitNew", managerIface + ".UnitRemoved":
+			// Units loading/unloading without a unit-file change (e.g.
+			// transient systemd-run units). Debounced to the poll cadence.
+			sig = busSignal{Kind: signalUnitChurn}
 		case propsIface + ".PropertiesChanged":
 			if len(s.Body) < 2 {
 				continue
@@ -79,7 +93,11 @@ func (b *dbusBackend) pump(ch <-chan *dbus.Signal) {
 		}
 		select {
 		case b.signals <- sig:
-		default: // overflow: the next full refresh reconciles everything
+		default: // overflow: recover via a full reconcile, never stay stale
+			select {
+			case b.signals <- busSignal{Kind: signalReconcile}:
+			default:
+			}
 		}
 	}
 }
@@ -103,16 +121,15 @@ func variantString(v dbus.Variant) string {
 }
 
 func (b *dbusBackend) Subscribe() error {
-	if err := b.conn.AddMatchSignal(
-		dbus.WithMatchInterface(managerIface),
-		dbus.WithMatchMember("UnitFilesChanged"),
-	); err != nil {
-		return err
+	for _, member := range []string{"UnitFilesChanged", "Reloading", "UnitNew", "UnitRemoved"} {
+		if err := b.conn.AddMatchSignal(
+			dbus.WithMatchInterface(managerIface),
+			dbus.WithMatchMember(member),
+		); err != nil {
+			return err
+		}
 	}
-	return b.conn.AddMatchSignal(
-		dbus.WithMatchInterface(managerIface),
-		dbus.WithMatchMember("Reloading"),
-	)
+	return nil
 }
 
 func (b *dbusBackend) AddUnitMatch(objectPath string) error {
@@ -180,29 +197,28 @@ func (b *dbusBackend) ListUnits() ([]unitInfo, error) {
 	return convertUnits(raw), nil
 }
 
+// UnitProps reads every property of the unit in ONE GetAll round-trip (empty
+// interface = all interfaces). Mounts/sockets simply lack the Service
+// properties; that is absent data, not an error.
 func (b *dbusBackend) UnitProps(objectPath string) (unitProps, error) {
 	o := b.conn.Object(systemdDest, dbus.ObjectPath(objectPath))
-	var p unitProps
-	var unit map[string]dbus.Variant
-	if err := o.Call(propsIface+".GetAll", 0, unitIface).Store(&unit); err != nil {
-		return p, err
+	var all map[string]dbus.Variant
+	if err := o.Call(propsIface+".GetAll", 0, "").Store(&all); err != nil {
+		return unitProps{}, err
 	}
-	if v, ok := unit["ActiveState"]; ok {
+	var p unitProps
+	if v, ok := all["ActiveState"]; ok {
 		p.ActiveState, _ = v.Value().(string)
 	}
-	var svc map[string]dbus.Variant
-	if err := o.Call(propsIface+".GetAll", 0, serviceIface).Store(&svc); err != nil {
-		return p, nil // mounts/sockets have no Service interface
-	}
-	if v, ok := svc["MainPID"]; ok {
+	if v, ok := all["MainPID"]; ok {
 		if pid, ok := v.Value().(uint32); ok {
 			p.MainPID = pid
 		}
 	}
-	if v, ok := svc["User"]; ok {
+	if v, ok := all["User"]; ok {
 		p.User, _ = v.Value().(string)
 	}
-	if v, ok := svc["Group"]; ok {
+	if v, ok := all["Group"]; ok {
 		p.Group, _ = v.Value().(string)
 	}
 	return p, nil
@@ -232,11 +248,13 @@ func (b *dbusBackend) Call(ctx context.Context, a Action, name string) error {
 	if err, ok := call.Err.(dbus.Error); ok {
 		de = err
 	}
-	switch {
-	case de.Name == "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
-		de.Name == "org.freedesktop.DBus.Error.AccessDenied",
-		de.Name == "org.freedesktop.DBus.Error.AuthFailed",
-		strings.HasPrefix(de.Name, "org.freedesktop.systemd1."):
+	// Only actual authorization failures map to ErrPermission. Other
+	// systemd errors (unit not found, transaction conflicts, ...) must
+	// surface verbatim instead of blaming polkit.
+	switch de.Name {
+	case "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired",
+		"org.freedesktop.DBus.Error.AccessDenied",
+		"org.freedesktop.DBus.Error.AuthFailed":
 		return fmt.Errorf("%w (%s)", ErrPermission, de.Name)
 	}
 	return call.Err

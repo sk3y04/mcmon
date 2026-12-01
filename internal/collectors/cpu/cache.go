@@ -1,12 +1,13 @@
 package cpu
 
 import (
-	"github.com/example/mcmon/internal/fsutil"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 
+	"github.com/example/mcmon/internal/fsutil"
 	"github.com/example/mcmon/internal/models"
 )
 
@@ -119,8 +120,12 @@ func readSockets(sysRoot string) int {
 	return len(seen)
 }
 
-// readTemp finds the first hwmon of a CPU temperature driver.
-func readTemp(sysRoot string) models.Opt[float64] {
+// readTemps finds the first hwmon of a CPU temperature driver and returns the
+// package reading plus the per-core channels the driver exposes. Intel
+// coretemp publishes "Core N" channels that map to logical CPUs through
+// topology/core_id; k10temp/zenpower only report Tctl/Tdie and per-CCD values,
+// which are not per-core, so those platforms get no per-core slice.
+func readTemps(sysRoot string, logical int) (models.Opt[float64], []models.Opt[float64]) {
 	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class/hwmon/hwmon*"))
 	for _, d := range dirs {
 		name := readString(filepath.Join(d, "name"))
@@ -129,12 +134,74 @@ func readTemp(sysRoot string) models.Opt[float64] {
 		}
 		switch name.V {
 		case "k10temp", "coretemp", "zenpower":
-			if v, ok := fsutil.ReadUint(filepath.Join(d, "temp1_input")); ok && v > 0 {
-				return models.Some(float64(v) / 1000)
+		default:
+			continue
+		}
+		pkg := models.None[float64]()
+		if v, ok := fsutil.ReadUint(filepath.Join(d, "temp1_input")); ok && v > 0 {
+			pkg = models.Some(float64(v) / 1000)
+		}
+		cores := map[int]float64{}
+		inputs, _ := filepath.Glob(filepath.Join(d, "temp*_input"))
+		for _, in := range inputs {
+			label := readString(strings.TrimSuffix(in, "_input") + "_label")
+			if !label.OK {
+				continue
+			}
+			idx, ok := coreLabel(label.V)
+			if !ok {
+				continue
+			}
+			if v, ok := fsutil.ReadUint(in); ok && v > 0 {
+				cores[idx] = float64(v) / 1000
 			}
 		}
+		return pkg, perCoreTemps(sysRoot, cores, logical)
 	}
-	return models.None[float64]()
+	return models.None[float64](), nil
+}
+
+// coreLabel parses a coretemp channel label ("Core 12") into a core index.
+func coreLabel(label string) (int, bool) {
+	rest, ok := strings.CutPrefix(label, "Core ")
+	if !ok {
+		return 0, false
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(rest))
+	if err != nil || n < 0 {
+		return 0, false
+	}
+	return n, true
+}
+
+// perCoreTemps expands the per-core sensor map to one value per logical CPU
+// using topology/core_id, so SMT siblings share their core's reading. Without
+// usable topology it falls back to a direct index mapping when the driver
+// exposes exactly one channel per logical CPU.
+func perCoreTemps(sysRoot string, cores map[int]float64, logical int) []models.Opt[float64] {
+	if len(cores) == 0 || logical <= 0 {
+		return nil
+	}
+	out := make([]models.Opt[float64], logical)
+	found := false
+	for i := 0; i < logical; i++ {
+		dir := fmt.Sprintf("cpu%d", i)
+		if v, ok := fsutil.ReadUint(filepath.Join(sysRoot, "devices/system/cpu", dir, "topology/core_id")); ok {
+			if t, ok := cores[int(v)]; ok {
+				out[i] = models.Some(t)
+				found = true
+			}
+			continue
+		}
+		if t, ok := cores[i]; ok {
+			out[i] = models.Some(t)
+			found = true
+		}
+	}
+	if !found {
+		return nil
+	}
+	return out
 }
 
 var _ = os.ErrNotExist

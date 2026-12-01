@@ -191,8 +191,11 @@ func TestPIDGoneThenReused(t *testing.T) {
 	t0 := time.Unix(1, 0)
 	tr.Observe(t0, 10, r)
 	tr.EndCycle()
-	tr.ForgetPID(10)
-	if res := tr.Observe(t0.Add(time.Second), 10, r); res.Valid {
+	// A new process reusing the PID number opens a NEW DRM client: the
+	// fresh client id keys a fresh baseline (first sight, no delta).
+	reused := r
+	reused.ClientID = r.ClientID + 1
+	if res := tr.Observe(t0.Add(time.Second), 10, reused); res.Valid {
 		t.Fatal("reused PID must restart as first sight")
 	}
 }

@@ -66,16 +66,48 @@ func AppStats(procs map[uint32]*models.Process, pids []uint32) (primary []uint32
 
 // AppStatsWithNaive additionally returns the usage a naive implementation (a
 // fresh visited set per primary) would produce, so callers can report whether
-// de-duplication changed a total without recomputing everything.
+// de-duplication changed a total. The common case (no subtree shared between
+// primaries) costs ONE walk: the shared-visited pass detects overlap, and only
+// when overlap exists is the exact naive total recomputed with fresh sets.
 func AppStatsWithNaive(procs map[uint32]*models.Process, pids []uint32) (primary []uint32, usage, naive models.UsageStats) {
 	pids = uniqSorted(pids)
 	primary = PrimaryPIDs(procs, pids)
-	visited := map[uint32]bool{}
+	visited := map[uint32]int{}
+	overlap := false
+	for i, p := range primary {
+		usage.Merge(mergedUsageTrack(procs, p, visited, i, &overlap))
+	}
+	if !overlap {
+		return primary, usage, usage
+	}
 	for _, p := range primary {
-		usage.Merge(MergedUsage(procs, p, visited))
 		naive.Merge(MergedUsage(procs, p, map[uint32]bool{}))
 	}
 	return primary, usage, naive
+}
+
+// mergedUsageTrack is MergedUsage with the owning primary recorded per PID, so
+// a PID reached from a SECOND primary (the only case where de-duplication
+// changes a total) sets overlap. Cycles within one primary's subtree are
+// skipped exactly as the fresh-set naive walk would skip them.
+func mergedUsageTrack(procs map[uint32]*models.Process, pid uint32, visited map[uint32]int, primary int, overlap *bool) models.UsageStats {
+	var out models.UsageStats
+	p, ok := procs[pid]
+	if !ok {
+		return out
+	}
+	if owner, seen := visited[pid]; seen {
+		if owner != primary {
+			*overlap = true
+		}
+		return out
+	}
+	visited[pid] = primary
+	out = p.Usage
+	for _, c := range p.Children {
+		out.Merge(mergedUsageTrack(procs, c, visited, primary, overlap))
+	}
+	return out
 }
 
 func uniqSorted(in []uint32) []uint32 {

@@ -118,8 +118,17 @@ func (m *Matcher) TakeWarnings() []string {
 	return w
 }
 
+// appsRefreshInterval bounds how often the installed-app set is rescanned.
+// Desktop entries change when packages are installed or removed; without a
+// refresh a newly installed app would never appear for the life of the
+// process. Match runs on a single goroutine, so the reload needs no lock.
+const appsRefreshInterval = 30 * time.Second
+
 // Match returns one App per installed application that owns processes.
 func (m *Matcher) Match(procs map[uint32]*models.Process) []models.App {
+	if time.Since(m.loadedAt) >= appsRefreshInterval {
+		m.Reload()
+	}
 	attributed := map[string]*models.App{}
 	add := func(id string, pids []uint32, source string) {
 		app, ok := m.byID[id]
@@ -198,6 +207,8 @@ const ambiguous = "\x00ambiguous"
 // matchProcess returns the installed app id for one process (spec 1.11 step 2).
 // cache maps an executable path to its resolved id — or to "" when it matches
 // nothing — so a 1000-process table does the string work once per executable.
+// When the executable says nothing (shell wrappers, scripts under an
+// interpreter) the argv is consulted as a last resort.
 func (m *Matcher) matchProcess(p *models.Process, cache map[string]string) (string, bool) {
 	exe := p.Exe
 	if exe == "" {
@@ -209,14 +220,23 @@ func (m *Matcher) matchProcess(p *models.Process, cache map[string]string) (stri
 			}
 		}
 	}
-	if exe == "" {
-		return "", false
+	if exe != "" {
+		if id, ok := m.matchExecutable(exe, p, cache); ok {
+			return id, true
+		}
 	}
+	// Steam runs steam.sh under bash, and other launchers use similar
+	// wrappers: neither the executable nor the comm name identifies the app.
+	return m.matchArgv(p)
+}
 
+// matchExecutable resolves one executable path against the installed apps,
+// caching the executable→id verdict.
+func (m *Matcher) matchExecutable(exe string, p *models.Process, cache map[string]string) (string, bool) {
 	if id, ok := cache[exe]; ok {
 		switch id {
 		case "":
-			// known: no direct executable hit, fall through to exceptions
+			// Known miss: the basename path below may still match.
 		case ambiguous:
 			if app, ok := argvDisambiguate(m.byExec[exe], p.Cmd); ok {
 				return app.ID, true
@@ -243,15 +263,74 @@ func (m *Matcher) matchProcess(p *models.Process, cache map[string]string) (stri
 	}
 
 	base := filepath.Base(exe)
+	// Direct basename first. A distro may install firefox-bin.desktop whose
+	// command is the firefox-bin wrapper while execExceptions still points at
+	// "firefox"; looking up the exception first dropped the app entirely.
+	if id, ok := m.matchBase(base, p.Cmd); ok {
+		return id, true
+	}
 	if repl, ok := execExceptions[base]; ok {
-		cands := m.byBase[repl]
-		if len(cands) == 1 {
-			return cands[0].ID, true
+		if id, ok := m.matchBase(repl, p.Cmd); ok {
+			return id, true
 		}
-		if len(cands) > 1 {
-			if app, ok := argvDisambiguate(cands, p.Cmd); ok {
-				return app.ID, true
+	}
+	return "", false
+}
+
+// matchBase matches one executable basename, disambiguating by argv when
+// several desktop entries share the same executable.
+func (m *Matcher) matchBase(base string, cmdline []string) (string, bool) {
+	cands := m.byBase[base]
+	if len(cands) == 0 {
+		return "", false
+	}
+	if len(cands) == 1 {
+		return cands[0].ID, true
+	}
+	if app, ok := argvDisambiguate(cands, cmdline); ok {
+		return app.ID, true
+	}
+	return "", false
+}
+
+// scriptSuffixes are stripped from argv names so steam.sh resolves to the
+// steam desktop entry.
+var scriptSuffixes = []string{".sh", ".bash", ".zsh", ".fish", ".py", ".pl", ".rb", ".js", ".mjs"}
+
+// matchArgv matches wrapper launches: argv[0] is the script itself
+// (steam.sh ...), or argv[0] is a shell/interpreter and argv[1] is the script
+// (bash /path/steam.sh ...). Only script-bearing arguments are considered, so
+// plain shells are not swept into an app.
+func (m *Matcher) matchArgv(p *models.Process) (string, bool) {
+	if len(p.Cmd) == 0 {
+		return "", false
+	}
+	var names []string
+	seen := map[string]bool{}
+	add := func(raw string) {
+		base := filepath.Base(raw)
+		if base == "" || base == "." || base == "/" {
+			return
+		}
+		if !seen[base] {
+			seen[base] = true
+			names = append(names, base)
+		}
+		for _, suf := range scriptSuffixes {
+			if stem := strings.TrimSuffix(base, suf); stem != base && stem != "" && !seen[stem] {
+				seen[stem] = true
+				names = append(names, stem)
 			}
+		}
+	}
+	argv0 := filepath.Base(p.Cmd[0])
+	add(p.Cmd[0])
+	if cmdlinePrograms[argv0] && len(p.Cmd) > 1 {
+		add(p.Cmd[1])
+	}
+	for _, name := range names {
+		if id, ok := m.matchBase(name, p.Cmd); ok {
+			return id, true
 		}
 	}
 	return "", false

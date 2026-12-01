@@ -31,6 +31,7 @@ import (
 	"github.com/example/mcmon/internal/collectors/network"
 	"github.com/example/mcmon/internal/collectors/process"
 	"github.com/example/mcmon/internal/collectors/service"
+	"github.com/example/mcmon/internal/collectors/zfs"
 	"github.com/example/mcmon/internal/models"
 	"github.com/example/mcmon/internal/tui"
 )
@@ -140,6 +141,7 @@ type sources struct {
 	proc    *process.Collector
 	matcher *appmatch.Matcher
 	svc     service.Collector
+	zfs     *zfs.Collector
 }
 
 func newSources(o options) sources {
@@ -161,6 +163,7 @@ func newSources(o options) sources {
 		proc:    process.New(process.Options{ProcRoot: o.procRoot, CPUScale: o.cpuScale}),
 		matcher: newMatcher(o),
 		svc:     newServiceCollector(o),
+		zfs:     zfs.New(zfs.Options{SysRoot: o.sysRoot}),
 	}
 }
 
@@ -194,8 +197,29 @@ func fail(err error) {
 	os.Exit(1)
 }
 
+// killProcess signals a PID only after re-verifying its starttime against the
+// value captured when the user confirmed the action: between confirmation and
+// kill(2) the process may exit and its PID number be reused by an innocent
+// bystander. The live re-read shrinks that window to microseconds.
+func killProcess(procRoot string, pid uint32, sig string, startTicks uint64) error {
+	live, ok := process.StartTicks(procRoot, pid)
+	if !ok {
+		return fmt.Errorf("pid %d exited before the signal", pid)
+	}
+	if live != startTicks {
+		return fmt.Errorf("pid %d was reused; not signalling", pid)
+	}
+	s := syscall.SIGTERM
+	if sig == "KILL" {
+		s = syscall.SIGKILL
+	}
+	return syscall.Kill(int(pid), s)
+}
+
 // dumpOnce samples every enabled domain twice, one interval apart, and keeps
-// the second sample: the first one only primes the rate baselines.
+// the second sample: the first one only primes the rate baselines. Both passes
+// walk the SAME sampler ladder, in the same order, so priming and sampling can
+// never drift apart.
 func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) models.Dump {
 	d := models.Dump{
 		SchemaVersion: 1,
@@ -210,104 +234,115 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 		}
 	}
 
-	// First sample: prime every collector's rate baseline.
-	if domains.has("cpu") {
-		_, _ = src.cpu.Collect(ctx, time.Now())
-		addWarnings("cpu", src.cpu.TakeWarnings())
-	}
-	if domains.has("memory") {
-		_, _ = src.memory.Collect(ctx, time.Now())
-		addWarnings("memory", src.memory.TakeWarnings())
-	}
-	if domains.has("disk") {
-		_, _ = src.disk.Collect(ctx, time.Now())
-		addWarnings("disk", src.disk.TakeWarnings())
-	}
-	if domains.has("network") {
-		_, _ = src.network.Collect(ctx, time.Now())
-		addWarnings("network", src.network.TakeWarnings())
-	}
-	if domains.has("gpu") {
-		_, _ = src.gpu.Collect(ctx, time.Now())
-		addWarnings("gpu", src.gpu.TakeWarnings())
-	}
-	if domains.has("processes") {
-		_, _ = src.proc.Collect(ctx, time.Now())
-		addWarnings("process", src.proc.TakeWarnings())
-	}
-	if domains.has("services") {
-		_, _ = src.svc.Collect(ctx, time.Now())
-		addWarnings("service", service.TakeWarnings(src.svc))
-	}
-
-	time.Sleep(o.interval)
+	type sampler struct{ prime, sample func() }
+	var ladder []sampler
+	add := func(prime, sample func()) { ladder = append(ladder, sampler{prime, sample}) }
 
 	if domains.has("cpu") {
-		s, _ := src.cpu.Collect(ctx, time.Now())
-		d.CPU = &s
-		addWarnings("cpu", src.cpu.TakeWarnings())
+		add(
+			func() { _, _ = src.cpu.Collect(ctx, time.Now()); addWarnings("cpu", src.cpu.TakeWarnings()) },
+			func() {
+				s, _ := src.cpu.Collect(ctx, time.Now())
+				d.CPU = &s
+				addWarnings("cpu", src.cpu.TakeWarnings())
+			})
 	}
 	if domains.has("memory") {
-		s, _ := src.memory.Collect(ctx, time.Now())
-		d.Memory = &s
-		addWarnings("memory", src.memory.TakeWarnings())
+		add(
+			func() { _, _ = src.memory.Collect(ctx, time.Now()); addWarnings("memory", src.memory.TakeWarnings()) },
+			func() {
+				s, _ := src.memory.Collect(ctx, time.Now())
+				d.Memory = &s
+				addWarnings("memory", src.memory.TakeWarnings())
+			})
 	}
 	if domains.has("disk") {
-		if s, err := src.disk.Collect(ctx, time.Now()); err == nil {
-			d.Disks = s
-		}
-		addWarnings("disk", src.disk.TakeWarnings())
-	}
-	if domains.has("network") {
-		if s, err := src.network.Collect(ctx, time.Now()); err == nil {
-			d.Networks = s
-		}
-		addWarnings("network", src.network.TakeWarnings())
-	}
-	if domains.has("gpu") {
-		if s, err := src.gpu.Collect(ctx, time.Now()); err == nil {
-			d.GPUs = s
-		}
-		addWarnings("gpu", src.gpu.TakeWarnings())
-		if b := src.gpu.Bindings(); len(b) > 0 {
-			d.Bindings = b
-		}
-	}
-	if domains.has("processes") {
-		procs, err := src.proc.Collect(ctx, time.Now())
-		if err == nil {
-			var matcher *appmatch.Matcher
-			if domains.has("apps") {
-				matcher = src.matcher
-			}
-			table, dedupe := aggregator.Build(procs, d.GPUs, matcher, time.Now())
-			d.Processes = &table
-			if dedupe {
-				warn["apps"] = append(warn["apps"], "app_dedupe=true")
-			}
-		}
-		addWarnings("process", src.proc.TakeWarnings())
-		if domains.has("apps") {
-			addWarnings("apps", src.matcher.TakeWarnings())
-		}
-	}
-	if domains.has("services") {
-		svcs, err := src.svc.Collect(ctx, time.Now())
-		if err == nil {
-			// Mission Center shows per-service usage by looking the MainPID up
-			// in the process map and merging its whole subtree.
-			if d.Processes != nil {
-				for i := range svcs {
-					if !svcs[i].PID.OK {
-						continue
-					}
-					u := aggregator.MergedUsage(d.Processes.Procs, svcs[i].PID.V, map[uint32]bool{})
-					svcs[i].Usage = models.Some(u)
+		add(
+			func() { _, _ = src.disk.Collect(ctx, time.Now()); addWarnings("disk", src.disk.TakeWarnings()) },
+			func() {
+				if s, err := src.disk.Collect(ctx, time.Now()); err == nil {
+					d.Disks = s
 				}
-			}
-			d.Services = svcs
-		}
-		addWarnings("service", service.TakeWarnings(src.svc))
+				addWarnings("disk", src.disk.TakeWarnings())
+			})
+	}
+	if domains.has("network") {
+		add(
+			func() {
+				_, _ = src.network.Collect(ctx, time.Now())
+				addWarnings("network", src.network.TakeWarnings())
+			},
+			func() {
+				if s, err := src.network.Collect(ctx, time.Now()); err == nil {
+					d.Networks = s
+				}
+				addWarnings("network", src.network.TakeWarnings())
+			})
+	}
+	if domains.has("gpu") {
+		add(
+			func() { _, _ = src.gpu.Collect(ctx, time.Now()); addWarnings("gpu", src.gpu.TakeWarnings()) },
+			func() {
+				if s, err := src.gpu.Collect(ctx, time.Now()); err == nil {
+					d.GPUs = s
+				}
+				addWarnings("gpu", src.gpu.TakeWarnings())
+				if b := src.gpu.Bindings(); len(b) > 0 {
+					d.Bindings = b
+				}
+			})
+	}
+	if domains.has("processes") {
+		add(
+			func() { _, _ = src.proc.Collect(ctx, time.Now()); addWarnings("process", src.proc.TakeWarnings()) },
+			func() {
+				procs, err := src.proc.Collect(ctx, time.Now())
+				if err == nil {
+					var matcher *appmatch.Matcher
+					if domains.has("apps") {
+						matcher = src.matcher
+					}
+					table, dedupe := aggregator.Build(procs, d.GPUs, matcher, time.Now())
+					d.Processes = &table
+					if dedupe {
+						warn["apps"] = append(warn["apps"], "app_dedupe=true")
+					}
+				}
+				addWarnings("process", src.proc.TakeWarnings())
+				if domains.has("apps") {
+					addWarnings("apps", src.matcher.TakeWarnings())
+				}
+			})
+	}
+	if domains.has("services") {
+		add(
+			func() { _, _ = src.svc.Collect(ctx, time.Now()); addWarnings("service", service.TakeWarnings(src.svc)) },
+			func() {
+				svcs, err := src.svc.Collect(ctx, time.Now())
+				if err == nil {
+					// Mission Center shows per-service usage by looking the MainPID up
+					// in the process map and merging its whole subtree.
+					if d.Processes != nil {
+						for i := range svcs {
+							if !svcs[i].PID.OK {
+								continue
+							}
+							u := aggregator.MergedUsage(d.Processes.Procs, svcs[i].PID.V, map[uint32]bool{})
+							svcs[i].Usage = models.Some(u)
+						}
+					}
+					d.Services = svcs
+				}
+				addWarnings("service", service.TakeWarnings(src.svc))
+			})
+	}
+
+	for _, s := range ladder {
+		s.prime()
+	}
+	time.Sleep(o.interval)
+	for _, s := range ladder {
+		s.sample()
 	}
 	if len(warn) > 0 {
 		d.Warnings = warn
@@ -339,6 +374,9 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	}
 	if domains.has("disk") {
 		f.Disk = make(chan collectors.Update[[]models.DiskSnapshot], 1)
+		// ZFS pool topology backs the collapsed pool rows; it changes rarely,
+		// so it runs on a slow cadence independent of the disk counters.
+		f.ZFS = make(chan collectors.Update[[]models.ZFSPool], 1)
 	}
 	if domains.has("network") {
 		f.Net = make(chan collectors.Update[[]models.NetSnapshot], 1)
@@ -355,7 +393,7 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 
 	// The GPU store lets the process table reuse the newest GPU snapshot
 	// without sampling NVML twice.
-	store := &gpuStore{feed: src.gpu}
+	store := &gpuStore{feed: src.gpu, baseEvery: o.gpuEvery}
 	procVisible := &atomic.Bool{}
 	store.active = procVisible
 	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher,
@@ -372,6 +410,9 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	if f.Disk != nil {
 		start(func() { collectors.Run[[]models.DiskSnapshot](ctx, src.disk, o.interval, f.Disk) })
 	}
+	if f.ZFS != nil {
+		start(func() { collectors.Run[[]models.ZFSPool](ctx, src.zfs, 10*time.Second, f.ZFS) })
+	}
 	if f.Net != nil {
 		start(func() { collectors.Run[[]models.NetSnapshot](ctx, src.network, o.interval, f.Net) })
 	}
@@ -382,16 +423,12 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 		start(func() { collectors.Run[models.ProcessTable](ctx, table, o.interval, f.Proc) })
 	}
 	if f.Svc != nil {
-		start(func() { runServices(ctx, src.svc, f.Svc) })
+		start(func() { runServices(ctx, src.svc, table, f.Svc) })
 	}
 
 	actions := tui.Actions{
-		Kill: func(pid uint32, sig string) error {
-			s := syscall.SIGTERM
-			if sig == "KILL" {
-				s = syscall.SIGKILL
-			}
-			return syscall.Kill(int(pid), s)
+		Kill: func(pid uint32, sig string, startTicks uint64) error {
+			return killProcess(o.procRoot, pid, sig, startTicks)
 		},
 		Service: func(svc models.Service, action string) error {
 			ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -412,11 +449,18 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 
 	// Stop the collectors and WAIT for them before tearing down the device
 	// handles: closing NVML under a running sample is undefined behaviour.
+	// If a runner is stuck past the deadline, leave the handles open and let
+	// process exit reclaim them — closing anyway would be the very UB the
+	// wait exists to prevent.
 	cancel()
-	if !group.wait(5 * time.Second) {
-		fmt.Fprintln(os.Stderr, "mcmon: collectors did not stop within 5s")
+	if group.wait(5 * time.Second) {
+		src.gpu.Registry().Close()
+	} else {
+		fmt.Fprintln(os.Stderr, "mcmon: collectors did not stop within 5s; leaving device handles open")
 	}
-	src.gpu.Registry().Close()
+	// Closing the bus connections also unblocks any stuck D-Bus call and
+	// stops the signal pumps; godbus answers in-flight calls with an error.
+	service.Close(src.svc)
 
 	if runErr != nil {
 		fmt.Fprintln(os.Stderr, runErr)
@@ -433,6 +477,11 @@ func (g *feedGroup) start(fn func()) {
 	g.wg.Add(1)
 	go func() {
 		defer g.wg.Done()
+		defer func() {
+			if r := recover(); r != nil {
+				fmt.Fprintf(os.Stderr, "mcmon: feed goroutine panicked: %v\n", r)
+			}
+		}()
 		fn()
 	}()
 }
@@ -454,24 +503,26 @@ func (g *feedGroup) wait(timeout time.Duration) bool {
 
 // gpuStore publishes the newest GPU snapshot for the process table.
 type gpuStore struct {
-	feed   *gpu.Feed
-	ptr    atomic.Pointer[[]models.GPUSnapshot]
-	active *atomic.Bool
+	feed      *gpu.Feed
+	ptr       atomic.Pointer[[]models.GPUSnapshot]
+	active    *atomic.Bool
+	baseEvery int // the user's --gpu-proc-every, never silently discarded
 }
 
 // idleSweepEvery thins the fdinfo walk when no tab displays per-process GPU
-// data (Processes, Apps, or the GPU detail pane's top list).
+// data (Processes, Apps, or the GPU detail pane's top list). It is a floor on
+// top of the user's cadence, not a replacement for it.
 const idleSweepEvery = 5
 
 func (g *gpuStore) Name() string { return "gpu" }
 
 func (g *gpuStore) Collect(ctx context.Context, now time.Time) ([]models.GPUSnapshot, error) {
 	if g.active != nil {
-		if g.active.Load() {
-			g.feed.Registry().SetSweepEvery(1)
-		} else {
-			g.feed.Registry().SetSweepEvery(idleSweepEvery)
+		every := g.baseEvery
+		if !g.active.Load() && every < idleSweepEvery {
+			every = idleSweepEvery
 		}
+		g.feed.Registry().SetSweepEvery(every)
 	}
 	snaps, err := g.feed.Collect(ctx, now)
 	if err == nil {
@@ -493,6 +544,9 @@ type processTable struct {
 
 	lastAt    time.Time
 	lastTable models.ProcessTable
+	// pub publishes the newest table for the services runner, which merges
+	// per-service subtree usage from it on its own goroutine.
+	pub atomic.Pointer[models.ProcessTable]
 }
 
 // idleRefresh is how often the process table is sampled while no tab shows it.
@@ -519,19 +573,39 @@ func (p *processTable) Collect(ctx context.Context, now time.Time) (models.Proce
 	}
 	table, _ := aggregator.Build(procs, gpus, m, now)
 	p.lastTable = table
+	p.pub.Store(&table)
 	return table, err
 }
 
-func (p *processTable) TakeWarnings() []string { return p.proc.TakeWarnings() }
+func (p *processTable) TakeWarnings() []string {
+	w := p.proc.TakeWarnings()
+	if p.apps && p.matcher != nil {
+		w = append(w, p.matcher.TakeWarnings()...)
+	}
+	return w
+}
 
 // runServices polls every 5 s and refreshes immediately when a signal asks for
-// it. It never blocks the consumer (latest-wins, capacity-1 channel).
-func runServices(ctx context.Context, c service.Collector, out chan collectors.Update[[]models.Service]) {
+// it. It never blocks the consumer (latest-wins, capacity-1 channel). Per-service
+// usage is merged from the newest published process table, exactly as the JSON
+// dump does, so the TUI and --dump-json report the same numbers.
+func runServices(ctx context.Context, c service.Collector, tables *processTable, out chan collectors.Update[[]models.Service]) {
 	emit := func(seq *uint64) {
 		now := time.Now()
-		snaps, err := c.Collect(ctx, now)
+		snaps, err := collectServices(ctx, c, now)
 		if ctx.Err() != nil {
 			return
+		}
+		if tables != nil {
+			if tp := tables.pub.Load(); tp != nil {
+				for i := range snaps {
+					if !snaps[i].PID.OK {
+						continue
+					}
+					u := aggregator.MergedUsage(tp.Procs, snaps[i].PID.V, map[uint32]bool{})
+					snaps[i].Usage = models.Some(u)
+				}
+			}
 		}
 		*seq++
 		u := collectors.Update[[]models.Service]{Name: c.Name(), Snap: snaps, Err: err,
@@ -563,4 +637,15 @@ func runServices(ctx context.Context, c service.Collector, out chan collectors.U
 			emit(&seq)
 		}
 	}
+}
+
+// collectServices contains a panicking services collector (same policy as
+// collectors.safeCollect, which is generic over the plain Collector contract).
+func collectServices(ctx context.Context, c service.Collector, now time.Time) (snaps []models.Service, err error) {
+	defer func() {
+		if r := recover(); r != nil {
+			err = fmt.Errorf("collector %s panicked: %v", c.Name(), r)
+		}
+	}()
+	return c.Collect(ctx, now)
 }

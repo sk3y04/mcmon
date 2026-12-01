@@ -1,40 +1,40 @@
  1 Performance  2 Apps  3 Processes  4 Services                                               testhost  up 3d 4h 5m  1s 
-> CPU                                     37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ CPU AMD Ryzen 9 7950X                    
-  Memory                                  37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ utilization   37.5 %                     
-  Disk nvme0n1                            12.5% ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂ kernel        12.5 %                     
-  Disk sda                                 0.5% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ spark         ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  
-  Net eth0                          146.5 KiB/s ██████████████████████████████ frequency     4200.0 MHz (cpufreq)       
-  GPU 1  NVIDIA GeForce RTX 3090  …       22.0% ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃ base          4500.0 MHz                 
-  GPU 2  Battlemage G21 [Arc Pro B…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ governor      powersave                  
-  GPU 3  Battlemage G21 [Arc Pro B…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ driver        amd-pstate-epp             
-                                                                               epp           balance_performance        
-                                                                               temp          61.5 °C                    
-                                                                               power         —                          
-                                                                               caches        L1 64.0 KiB  L2 1.0 MiB  L…
-                                                                               sockets       1 (4 logical)              
-                                                                               processes     120 / 480 threads          
-                                                                               uptime        3d 4h 5m                   
-                                                                               load          0.5 0.6 0.7                
-                                                                               virt          AMD-V                      
-                                                                                                                        
-                                                                               per-thread                               
-                                                                               cpu0 10.0%          cpu2 30.0%           
-                                                                               cpu1 20.0%          cpu3 90.0%           
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-                                                                                                                        
-
-1-4 tabs · h/l device · j/k · / filter · ? help · q quit
+╭─ Devices ──────────────────────────────────────────────────────────────────╮ ╭─ CPU  AMD Ryzen 9 7950X ──────────────╮
+│ SYSTEM                                                                     │ │utilization   37.5 %                   │
+│> CPU                                  37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ │ │kernel        12.5 %                   │
+│  Memory                               37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ │ │frequency     4200.0 MHz (cpufreq)     │
+│ GPUS                                                                       │ │base          4500.0 MHz               │
+│  GPU 1  NVIDIA GeForce RTX 309…       22.0% ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃ │ │governor      powersave                │
+│  GPU 2  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │driver        amd-pstate-epp           │
+│  GPU 3  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │epp           balance_performance      │
+│ DISKS                                                                      │ │temp          61.5 °C                  │
+│  nvme0n1                              12.5% ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂ │ │power         —                        │
+│  sda                                   0.5% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │sockets       1 (4 logical)            │
+│ NETWORK                                                                    │ │processes     120 / 480 threads        │
+│  eth0                           146.5 KiB/s ██████████████████████████████ │ │uptime        3d 4h 5m                 │
+│                                                                            │ │load          0.5 0.6 0.7              │
+│                                                                            │ │caches        L1 64.0 KiB  L2 1.0 MiB …│
+│                                                                            │ │spark         ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄  │
+│                                                                            │ │virt          AMD-V                    │
+│                                                                            │ │                                       │
+│                                                                            │ │top processes by CPU                   │
+│                                                                            │ │      PID   CPU %        MEM  NAME     │
+│                                                                            │ │       10    3.5%  300.0 MiB  gnome-sh…│
+│                                                                            │ │       11    1.5%   50.0 MiB  gnome-he…│
+│                                                                            │ │       12    0.5%   80.0 MiB  foot     │
+│                                                                            │ │        1    0.1%   10.0 MiB  systemd  │
+│                                                                            │ │                                       │
+│                                                                            │ │per-thread                             │
+│                                                                            │ │cpu0 10.0%         cpu2 30.0%          │
+│                                                                            │ │cpu1 20.0%         cpu3 90.0%          │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+│                                                                            │ │                                       │
+╰────────────────────────────────────────────────────────────────────────────╯ ╰───────────────────────────────────────╯
+1-4 tabs · h/l device · j/k · o overview · v virtual · z zfs · i idle · / filter · ? help · q quit

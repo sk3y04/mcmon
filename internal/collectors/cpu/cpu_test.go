@@ -2,6 +2,7 @@ package cpu
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -328,5 +329,54 @@ func TestProcCensusKeepsPreviousOnReadError(t *testing.T) {
 	}
 	if !found {
 		t.Fatalf("expected a cpu: proc warning, got %v", warns)
+	}
+}
+
+// TestReadTempsPerCore covers the Intel coretemp path: per-core channels are
+// expanded to logical CPUs through topology/core_id (SMT siblings share the
+// core's reading), while a package-only driver keeps the package value and
+// leaves the per-core slice empty rather than inventing attribution.
+func TestReadTempsPerCore(t *testing.T) {
+	root := t.TempDir()
+	write := func(rel, body string) { put(t, filepath.Join(root, rel), []byte(body)) }
+	write("class/hwmon/hwmon0/name", "coretemp\n")
+	write("class/hwmon/hwmon0/temp1_label", "Package id 0\n")
+	write("class/hwmon/hwmon0/temp1_input", "55000\n")
+	write("class/hwmon/hwmon0/temp2_label", "Core 0\n")
+	write("class/hwmon/hwmon0/temp2_input", "41000\n")
+	write("class/hwmon/hwmon0/temp3_label", "Core 1\n")
+	write("class/hwmon/hwmon0/temp3_input", "43000\n")
+	// Four logical CPUs: two physical cores with two SMT siblings each.
+	for i := 0; i < 4; i++ {
+		write(fmt.Sprintf("devices/system/cpu/cpu%d/topology/core_id", i),
+			fmt.Sprintf("%d\n", i/2))
+	}
+	pkg, per := readTemps(root, 4)
+	if !pkg.OK || pkg.V != 55 {
+		t.Fatalf("package temp = %+v, want 55", pkg)
+	}
+	if len(per) != 4 {
+		t.Fatalf("per-core temps = %v, want four entries", per)
+	}
+	want := []float64{41, 41, 43, 43}
+	for i, w := range want {
+		if !per[i].OK || per[i].V != w {
+			t.Fatalf("core %d temp = %+v, want %v", i, per[i], w)
+		}
+	}
+
+	// AMD k10temp publishes Tctl/Tccd, not per-core channels: package only.
+	amd := t.TempDir()
+	put(t, filepath.Join(amd, "class/hwmon/hwmon0/name"), []byte("k10temp\n"))
+	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp1_label"), []byte("Tctl\n"))
+	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp1_input"), []byte("78000\n"))
+	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp2_label"), []byte("Tccd1\n"))
+	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp2_input"), []byte("72250\n"))
+	pkg, per = readTemps(amd, 16)
+	if !pkg.OK || pkg.V != 78 {
+		t.Fatalf("k10temp package = %+v, want 78", pkg)
+	}
+	if per != nil {
+		t.Fatalf("k10temp produced per-core temps: %v", per)
 	}
 }

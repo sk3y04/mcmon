@@ -63,6 +63,31 @@ func (e env) matcher(t *testing.T) *Matcher {
 	})
 }
 
+// TestMatcherReloadsInstalledApps is the regression test for the frozen app
+// set: an app installed while mcmon runs must appear once the refresh interval
+// elapses, without restarting the monitor.
+func TestMatcherReloadsInstalledApps(t *testing.T) {
+	e := newEnv(t)
+	exe := e.exe(t, "newapp")
+	m := e.matcher(t)
+	procs := map[uint32]*models.Process{
+		500: {PID: 500, Name: "newapp", Exe: exe, State: models.StateSleeping},
+	}
+	if apps := m.Match(procs); len(apps) != 0 {
+		t.Fatalf("app not installed yet, matched %+v", apps)
+	}
+	e.desktop(t, e.user, "newapp", "[Desktop Entry]\nType=Application\nName=New App\nExec=newapp\n")
+	// Inside the refresh window the cached set is served.
+	if apps := m.Match(procs); len(apps) != 0 {
+		t.Fatalf("reload fired early: %+v", apps)
+	}
+	m.loadedAt = m.loadedAt.Add(-appsRefreshInterval)
+	apps := m.Match(procs)
+	if len(apps) != 1 || apps[0].ID != "newapp" {
+		t.Fatalf("installed app never appeared: %+v", apps)
+	}
+}
+
 func TestResolveExec(t *testing.T) {
 	e := newEnv(t)
 	e.exe(t, "myapp")
@@ -298,5 +323,60 @@ func TestAmbiguousEqualScoresDropped(t *testing.T) {
 	})
 	if len(apps) != 0 {
 		t.Fatalf("tie must drop attribution: %+v", apps)
+	}
+}
+
+// TestBinaryNamedDesktopEntryBeatsException covers distros that ship the real
+// binary as the desktop entry (firefox-bin.desktop): the firefox-bin->firefox
+// exception must not shadow the direct basename match.
+func TestBinaryNamedDesktopEntryBeatsException(t *testing.T) {
+	e := newEnv(t)
+	e.exe(t, "firefox-bin") // the desktop entry's wrapper script
+	// The running process is the real binary elsewhere, same basename.
+	realBin := filepath.Join(e.root, "opt/firefox/firefox-bin")
+	if err := os.MkdirAll(filepath.Dir(realBin), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realBin, []byte{0x7f, 'E', 'L', 'F'}, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.desktop(t, e.user, "firefox-bin",
+		"[Desktop Entry]\nName=Mozilla Firefox (bin)\nExec=firefox-bin --name=firefox-bin %u\nType=Application\n")
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		10: {PID: 10, Exe: realBin, Cmd: []string{"firefox-bin", "--name=firefox-bin"}},
+		11: {PID: 11, Exe: realBin, Cmd: []string{"firefox-bin", "--name=firefox-bin", "-contentproc"}},
+	})
+	if len(apps) != 1 || apps[0].ID != "firefox-bin" {
+		t.Fatalf("apps = %+v", apps)
+	}
+	if len(apps[0].PIDs) != 2 || apps[0].PIDs[0] != 10 || apps[0].PIDs[1] != 11 {
+		t.Fatalf("pids = %v", apps[0].PIDs)
+	}
+}
+
+// TestWrapperScriptMatchesByArgv covers Steam: the desktop entry runs
+// steam.sh under bash, so neither the executable nor the comm name identifies
+// the app — only argv does.
+func TestWrapperScriptMatchesByArgv(t *testing.T) {
+	e := newEnv(t)
+	e.exe(t, "steam")
+	bash := e.exe(t, "bash")
+	e.desktop(t, e.user, "steam",
+		"[Desktop Entry]\nName=Steam\nExec=steam %U\nType=Application\n")
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		// Executed script: cmdline[0] is the script itself.
+		20: {PID: 20, Exe: bash, Cmd: []string{"/home/u/.local/share/Steam/steam.sh", "-s"}},
+		// Interpreter form: bash /path/steam.sh.
+		21: {PID: 21, Exe: bash, Cmd: []string{"/bin/bash", "/home/u/.local/share/Steam/steam.sh", "-s"}},
+		// An unrelated shell must not be swept in.
+		22: {PID: 22, Exe: bash, Cmd: []string{"bash", "-c", "sleep 1"}},
+	})
+	if len(apps) != 1 || apps[0].ID != "steam" {
+		t.Fatalf("apps = %+v", apps)
+	}
+	if len(apps[0].PIDs) != 2 || apps[0].PIDs[0] != 20 || apps[0].PIDs[1] != 21 {
+		t.Fatalf("pids = %v", apps[0].PIDs)
 	}
 }

@@ -198,9 +198,11 @@ func (s *Sweeper) sweepShard(ctx context.Context, pids []uint32, full bool) swee
 		prevDenied, wasDenied := s.denied[pid]
 		hadBefore := s.hadDRM[pid]
 		s.mu.Unlock()
-		if wasDenied {
-			// Verdict cached until the PID disappears; still counted for the
-			// banner so the UI keeps telling the truth.
+		if wasDenied && !full {
+			// Verdict cached between full rescans; still counted for the
+			// banner so the UI keeps telling the truth. Full rescans retry
+			// the PID so a REUSED pid number (new owner, readable fds) is
+			// not skipped forever on the old owner's EACCES.
 			res.denied[pid] = prevDenied
 			res.nEACC++
 			continue

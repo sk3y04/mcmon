@@ -3,6 +3,9 @@ package tui
 import (
 	"fmt"
 	"sort"
+	"strings"
+
+	"charm.land/lipgloss/v2"
 
 	"github.com/example/mcmon/internal/models"
 )
@@ -48,16 +51,15 @@ func (m *Model) serviceRows() []row {
 			continue
 		}
 		u := s.Usage.Or(models.UsageStats{})
-		if !s.Usage.OK && s.PID.OK {
-			u = mergedUsage(m.table.Procs, s.PID.V, map[uint32]bool{})
-		}
 		pid := "—"
 		if s.PID.OK {
 			pid = fmt.Sprintf("%d", s.PID.V)
 		}
 		enabled := "no"
+		enabledStyle := m.pal.dim
 		if s.Enabled {
 			enabled = "yes"
+			enabledStyle = m.pal.green
 		}
 		rows = append(rows, row{key: fmt.Sprintf("%d", s.ID), cells: []string{
 			Truncate(s.Name, 34),
@@ -68,12 +70,24 @@ func (m *Model) serviceRows() []row {
 			FormatPct(u.CPUPct),
 			FormatBytes(u.MemoryBytes),
 			Truncate(OptString(s.Description), 40),
+		}, styles: []lipgloss.Style{
+			m.pal.value, // name
+			m.pal.stateStyle(serviceState(s)),
+			m.pal.dim, // pid
+			m.pal.dim, // user
+			enabledStyle,
+			m.pal.loadStyle(u.CPUPct),
+			m.pal.value, // memory
+			m.pal.dim,   // description
 		}})
 	}
 	return rows
 }
 
 func (m Model) renderServices() string {
+	if m.restricted() && m.opts.Feeds.Svc == nil {
+		return m.pal.dim.Render("services domain disabled (--only)")
+	}
 	cols := []col{
 		{title: "Name", weight: 24},
 		{title: "State", weight: 10},
@@ -111,7 +125,16 @@ func (m Model) appendDrawer(lines []string, height int) []string {
 		drawer = append(drawer, m.pal.dim.Render("  (no log lines)"))
 	}
 	for _, l := range m.drawer.lines {
-		drawer = append(drawer, "  "+Truncate(l, m.width-2))
+		text := "  " + Truncate(l, m.width-2)
+		low := strings.ToLower(l)
+		switch {
+		case strings.Contains(low, "error"), strings.Contains(low, "fail"),
+			strings.Contains(low, "crit"), strings.Contains(low, "panic"):
+			text = m.pal.red.Render(text)
+		case strings.Contains(low, "warn"):
+			text = m.pal.yellow.Render(text)
+		}
+		drawer = append(drawer, text)
 	}
 	keep := height - len(drawer)
 	if keep < 2 {

@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/example/mcmon/internal/aggregator"
 	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
 	"github.com/example/mcmon/internal/models"
 )
@@ -33,10 +32,13 @@ type Registry struct {
 	owner      map[string]GPUCollector // device ID -> collector
 	active     []GPUCollector          // collectors whose Discover succeeded
 	// sweepEvery thins the fdinfo walk: 1 (default) sweeps every tick, N sweeps
-	// every Nth tick and carries the previous per-process map in between.
+	// every Nth tick and carries the previous fdinfo attribution in between.
 	sweepEvery atomic.Int32
 	tick       uint64
-	lastProcs  map[string]map[uint32]models.GPUProcessUsage
+	// lastFDinfo holds the fdinfo-attributed usage of the last sweep, per
+	// device. Between sweeps it is MERGED with the freshly sampled vendor
+	// process maps (NVML), never substituted for them.
+	lastFDinfo map[string]map[uint32]models.GPUProcessUsage
 	// needsRediscover is set by Sample when a vendor reports a device that
 	// Discover has never seen (hot-plug).
 	needsRediscover bool
@@ -51,8 +53,9 @@ func NewRegistry(sw FdinfoSweeper, cs ...GPUCollector) *Registry {
 }
 
 // SetSweepEvery sets the fdinfo sweep cadence (--gpu-proc-every). Values below 1
-// mean every tick. On the ticks between sweeps the previous per-process map is
-// reused, so the process table keeps showing GPU use instead of blinking.
+// mean every tick. On the ticks between sweeps the previous fdinfo attribution
+// is reused (merged with fresh vendor process data), so the process table keeps
+// showing GPU use instead of blinking.
 func (r *Registry) SetSweepEvery(n int) {
 	if n < 1 {
 		n = 1
@@ -168,50 +171,59 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		}
 	}
 
-	if !sweepNow {
-		// Between sweeps: reuse the last attribution so the table stays stable.
-		for id, pm := range r.lastProcs {
-			procs[id] = pm
-		}
-	}
-
-	// Attribute fdinfo records (single goroutine owns the tracker).
-	for _, it := range items {
-		var be DRMBackend
-		for _, c := range r.active {
-			if b, ok := c.(DRMBackend); ok && contains(b.Drivers(), it.Rec.Driver) {
-				be = b
-				break
+	// Attribute fdinfo records (single goroutine owns the tracker). The
+	// tracker only advances on sweep ticks: rotating its generations on a
+	// tick with no observations would wipe every client baseline, and the
+	// next sweep would see all clients as first-sight (no deltas, no GPU%).
+	fdprocs := map[string]map[uint32]models.GPUProcessUsage{}
+	if sweepNow {
+		for _, it := range items {
+			var be DRMBackend
+			for _, c := range r.active {
+				if b, ok := c.(DRMBackend); ok && contains(b.Drivers(), it.Rec.Driver) {
+					be = b
+					break
+				}
 			}
+			if be == nil {
+				continue
+			}
+			id, integrated, ok := be.DeviceByPDev(it.Rec.PDev)
+			if !ok {
+				continue
+			}
+			res := r.tracker.Observe(now, it.PID, it.Rec)
+			if res.Skip {
+				continue
+			}
+			u := be.Map(it.Rec, res, integrated)
+			u.PID = it.PID
+			if fdprocs[id] == nil {
+				fdprocs[id] = map[uint32]models.GPUProcessUsage{}
+			}
+			fdprocs[id][it.PID] = mergeUsage(fdprocs[id][it.PID], u)
 		}
-		if be == nil {
-			continue
-		}
-		id, integrated, ok := be.DeviceByPDev(it.Rec.PDev)
-		if !ok {
-			continue
-		}
-		res := r.tracker.Observe(now, it.PID, it.Rec)
-		if res.Skip {
-			continue
-		}
-		u := be.Map(it.Rec, res, integrated)
-		u.PID = it.PID
+		r.tracker.EndCycle()
+		r.lastFDinfo = fdprocs
+	} else {
+		// Between sweeps: reuse the last fdinfo attribution so the table
+		// stays stable. Vendor process maps sampled above stay fresh.
+		fdprocs = r.lastFDinfo
+	}
+	for id, pm := range fdprocs {
 		if procs[id] == nil {
 			procs[id] = map[uint32]models.GPUProcessUsage{}
 		}
-		procs[id][it.PID] = mergeUsage(procs[id][it.PID], u)
-	}
-	r.tracker.EndCycle()
-	if sweepNow {
-		r.lastProcs = procs
+		for pid, u := range pm {
+			procs[id][pid] = mergeUsage(procs[id][pid], u)
+		}
 	}
 
 	out := make([]models.GPUSnapshot, 0, len(r.statics))
 	for id, st := range r.statics {
 		d := dynamics[id]
 		d.ID, d.At = id, now
-		aggregator.FixDevice(&d, procs[id])
+		FixDevice(&d, procs[id])
 		out = append(out, models.GPUSnapshot{Static: st, Dynamic: d, Procs: procs[id]})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Static.ID < out[j].Static.ID })

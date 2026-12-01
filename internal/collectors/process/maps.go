@@ -80,13 +80,18 @@ func (c *Collector) refreshMaps(ctx context.Context, now time.Time, pids []uint3
 	c.share.at = now
 }
 
-// scanShard reads the maps of the PIDs at positions shard, shard+5, ...
+// scanShard reads the maps of the PIDs whose value hashes to this shard
+// (pid % mapsShards). Sharding on the PID VALUE, not the slice position, is
+// what guarantees every PID is re-read at least every mapsShards ticks even
+// while the sorted PID list shifts under insertions and exits.
 func (c *Collector) scanShard(ctx context.Context, pids []uint32, shard int) {
-	for i := shard; i < len(pids); i += mapsShards {
+	for _, pid := range pids {
+		if pid%mapsShards != uint32(shard) {
+			continue
+		}
 		if ctx.Err() != nil {
 			return
 		}
-		pid := pids[i]
 		b, err := os.ReadFile(filepath.Join(c.procRoot, strconv.FormatUint(uint64(pid), 10), "maps"))
 		if err != nil {
 			delete(c.share.maps, pid)

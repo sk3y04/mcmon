@@ -345,6 +345,81 @@ func TestUnsubscribedRefreshPicksUpProperties(t *testing.T) {
 	}
 }
 
+// TestOverflowReconcileRereadsProperties is the regression test for dropped
+// signals: a reconcile must re-list AND re-read properties of cached units,
+// so a lost PropertiesChanged cannot freeze MainPID until daemon-reload.
+func TestOverflowReconcileRereadsProperties(t *testing.T) {
+	f := newFake()
+	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
+	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
+	c := newTestCollector(f, models.ScopeSystem)
+	if got := byName(mustCollect(t, c, time.Unix(0, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
+		t.Fatalf("first pid = %d", got.PID.Or(0))
+	}
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 200}
+	f.sigs <- busSignal{Kind: signalReconcile}
+	got := byName(mustCollect(t, c, time.Unix(1, 0)))["sshd.service"]
+	if got.PID.Or(0) != 200 {
+		t.Fatalf("reconcile did not re-read properties: pid = %d, want 200", got.PID.Or(0))
+	}
+	select {
+	case <-c.Changes():
+	default:
+		t.Error("Changes must fire after a reconcile")
+	}
+}
+
+// TestSubscribedBackstopReconciles covers the periodic backstop: even with no
+// signals at all, a subscribed backend must converge within reconcileInterval.
+func TestSubscribedBackstopReconciles(t *testing.T) {
+	f := newFake()
+	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
+	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
+	c := newTestCollector(f, models.ScopeSystem)
+	mustCollect(t, c, time.Unix(0, 0))
+	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 300}
+	// Inside the window: cached, no re-list.
+	if got := byName(mustCollect(t, c, time.Unix(10, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
+		t.Fatalf("early refresh re-read properties: pid = %d", got.PID.Or(0))
+	}
+	// After the backstop interval the properties are re-read.
+	if got := byName(mustCollect(t, c, time.Unix(61, 0)))["sshd.service"]; got.PID.Or(0) != 300 {
+		t.Fatalf("backstop did not reconcile: pid = %d, want 300", got.PID.Or(0))
+	}
+}
+
+// TestUnitChurnDebounced pins the churn policy: UnitNew/UnitRemoved schedule a
+// re-list on the next poll but must not kick an immediate refresh (a desktop
+// host creates and destroys transient scopes constantly).
+func TestUnitChurnDebounced(t *testing.T) {
+	f := newFake()
+	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
+	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
+	c := newTestCollector(f, models.ScopeSystem)
+	mustCollect(t, c, time.Unix(0, 0))
+	before := f.listByNamesCalls
+
+	f.sigs <- busSignal{Kind: signalUnitChurn}
+	f.byNames = append(f.byNames, unit("transient.service", "loaded", "active", "/u/transient"))
+	// The churn signal alone must not trigger a re-list...
+	c.backends[0].drain()
+	if f.listByNamesCalls != before {
+		t.Fatalf("unit churn triggered an immediate re-list: %d -> %d", before, f.listByNamesCalls)
+	}
+	select {
+	case <-c.Changes():
+		t.Fatal("unit churn must not kick the immediate-refresh channel")
+	default:
+	}
+	// ...but the next poll picks the new unit up.
+	svcs := mustCollect(t, c, time.Unix(1, 0))
+	if _, ok := byName(svcs)["transient.service"]; !ok {
+		t.Fatalf("churned-in unit missing after poll: %+v", svcs)
+	}
+}
+
 func mustCollect(t *testing.T, c *systemdCollector, now time.Time) []models.Service {
 	t.Helper()
 	svcs, err := c.Collect(context.Background(), now)

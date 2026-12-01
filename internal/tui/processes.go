@@ -3,6 +3,11 @@ package tui
 import (
 	"fmt"
 	"sort"
+
+	"charm.land/lipgloss/v2"
+
+	"github.com/example/mcmon/internal/aggregator"
+	"github.com/example/mcmon/internal/models"
 )
 
 // procRoot returns the smallest PID (normally 1); it is hidden from the list.
@@ -59,16 +64,20 @@ func (m *Model) procRows() []row {
 	return rows
 }
 
-// descendants returns every descendant of pid in ascending order.
+// descendants returns every descendant of pid in ascending order. The visited
+// set guards against cycles in the parent/child graph (a reparenting race can
+// produce one within a single /proc snapshot).
 func (m Model) descendants(pid uint32) []uint32 {
 	var out []uint32
+	seen := map[uint32]bool{pid: true}
 	stack := append([]uint32(nil), m.table.Procs[pid].Children...)
 	for len(stack) > 0 {
 		cur := stack[0]
 		stack = stack[1:]
-		if _, ok := m.table.Procs[cur]; !ok {
+		if _, ok := m.table.Procs[cur]; !ok || seen[cur] {
 			continue
 		}
+		seen[cur] = true
 		out = append(out, cur)
 		stack = append(stack, m.table.Procs[cur].Children...)
 	}
@@ -77,16 +86,27 @@ func (m Model) descendants(pid uint32) []uint32 {
 }
 
 // procMatches reports whether a process or any descendant matches the filter.
+// With no filter every live process matches and no recursion happens, so the
+// common case allocates nothing. The guarded walk (visited set against cycles
+// from a reparenting race) runs only when a filter is active.
 func (m Model) procMatches(pid uint32) bool {
+	if m.filter == "" {
+		return m.table.Procs[pid] != nil
+	}
+	return m.procMatchesGuarded(pid, map[uint32]bool{})
+}
+
+func (m Model) procMatchesGuarded(pid uint32, seen map[uint32]bool) bool {
 	p := m.table.Procs[pid]
-	if p == nil {
+	if p == nil || seen[pid] {
 		return false
 	}
+	seen[pid] = true
 	if m.filtered(DisplayName(p)) || m.filtered(fmt.Sprintf("%d", pid)) {
 		return true
 	}
 	for _, c := range p.Children {
-		if m.procMatches(c) {
+		if m.procMatchesGuarded(c, seen) {
 			return true
 		}
 	}
@@ -101,15 +121,20 @@ func (m *Model) walkTree(pid uint32, prefix string, rows *[]row, seen map[uint32
 	}
 	kids := append([]uint32(nil), p.Children...)
 	m.sortPIDs(kids)
+	matches := make([]bool, len(kids))
 	shown := 0
-	for _, c := range kids {
-		if m.procMatches(c) {
+	for i, c := range kids {
+		// seen guards against cycles (a reparenting race can produce one
+		// within a single snapshot): an already-emitted child is not walked
+		// again, or the recursion would never terminate.
+		matches[i] = !seen[c] && m.procMatches(c)
+		if matches[i] {
 			shown++
 		}
 	}
 	idx := 0
-	for _, c := range kids {
-		if !m.procMatches(c) {
+	for i, c := range kids {
+		if !matches[i] {
 			continue
 		}
 		idx++
@@ -123,10 +148,25 @@ func (m *Model) walkTree(pid uint32, prefix string, rows *[]row, seen map[uint32
 	}
 }
 
-// sortPIDs orders siblings by the active sort column.
+// sortPIDs orders siblings by the active sort column. In merged mode the sort
+// key is a whole-subtree walk, so it is computed ONCE per PID here instead of
+// inside the comparator (which would walk O(n log n) subtrees per sort).
 func (m Model) sortPIDs(ids []uint32) {
 	col := m.procs.sortCol
 	rev := m.procs.reverse
+	var merged map[uint32]models.UsageStats
+	if m.procs.merged && (col == 2 || col == 3) {
+		merged = make(map[uint32]models.UsageStats, len(ids))
+		for _, pid := range ids {
+			merged[pid] = aggregator.MergedUsage(m.table.Procs, pid, map[uint32]bool{})
+		}
+	}
+	usageOf := func(p *models.Process) models.UsageStats {
+		if merged != nil {
+			return merged[p.PID]
+		}
+		return m.UsageFor(p)
+	}
 	sort.SliceStable(ids, func(i, j int) bool {
 		a, b := m.table.Procs[ids[i]], m.table.Procs[ids[j]]
 		if a == nil || b == nil {
@@ -136,9 +176,9 @@ func (m Model) sortPIDs(ids []uint32) {
 		case 1:
 			return numLess(float64(ids[i]), float64(ids[j]), rev)
 		case 2:
-			return numLess(m.UsageFor(a).CPUPct, m.UsageFor(b).CPUPct, rev)
+			return numLess(usageOf(a).CPUPct, usageOf(b).CPUPct, rev)
 		case 3:
-			return numLess(float64(m.UsageFor(a).MemoryBytes), float64(m.UsageFor(b).MemoryBytes), rev)
+			return numLess(float64(usageOf(a).MemoryBytes), float64(usageOf(b).MemoryBytes), rev)
 		default:
 			if rev {
 				return DisplayName(a) > DisplayName(b)
@@ -151,7 +191,13 @@ func (m Model) sortPIDs(ids []uint32) {
 func (m *Model) procRow(pid uint32, prefix string) row {
 	p := m.table.Procs[pid]
 	u := m.UsageFor(p)
-	return row{key: fmt.Sprintf("%d", pid), cells: []string{
+	gpuMem := m.pal.value
+	if u.GPUMemBytes == 0 {
+		gpuMem = m.pal.dim
+	}
+	// The key carries the starttime so a reused PID number is a DIFFERENT
+	// row: selection and expansion state cannot silently hop to a new owner.
+	return row{key: fmt.Sprintf("%d:%d", pid, p.StartTicks), cells: []string{
 		prefix + Truncate(DisplayName(p), 34),
 		fmt.Sprintf("%d", pid),
 		string(p.State),
@@ -160,6 +206,15 @@ func (m *Model) procRow(pid uint32, prefix string) row {
 		FormatRate(u.DiskBps),
 		FormatPct(u.GPUPct),
 		FormatBytes(u.GPUMemBytes),
+	}, styles: []lipgloss.Style{
+		m.pal.value, // name
+		m.pal.dim,   // pid
+		m.pal.stateStyle(string(p.State)),
+		m.pal.loadStyle(u.CPUPct),
+		m.pal.value, // memory (absolute usage, no severity scale)
+		m.pal.rateStyle(u.DiskBps),
+		m.pal.loadStyle(u.GPUPct),
+		gpuMem,
 	}}
 }
 
@@ -172,6 +227,9 @@ func (m *Model) procRowsFor(ids []uint32) []row {
 }
 
 func (m Model) renderProcesses() string {
+	if m.restricted() && m.opts.Feeds.Proc == nil {
+		return m.pal.dim.Render("processes domain disabled (--only)")
+	}
 	cols := []col{
 		{title: "Name", weight: 30},
 		{title: "PID", weight: 8, right: true},

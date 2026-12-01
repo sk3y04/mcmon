@@ -140,6 +140,65 @@ func TestSweepRescanIdle(t *testing.T) {
 	// 2 and 3 skip it and sweep 4 rescans it.
 }
 
+// TestDeniedPIDRetriedOnFullRescan is the regression test for the denied
+// verdict outliving a PID reuse: the EACCES cache may skip a PID between full
+// rescans, but a full rescan must retry it so a new owner of the same PID
+// number is not blind forever.
+func TestDeniedPIDRetriedOnFullRescan(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("EACCES case needs a non-root uid")
+	}
+	proc := mkProc(t)
+	s := NewSweeper(SweeperOptions{ProcRoot: proc, Workers: 1, RescanIdle: 3})
+	s.Stat = func(string) (os.FileInfo, error) { return charDev(226, 128), nil }
+	ctx := context.Background()
+
+	// Sweep 1: PID 101's fd/ is unreadable -> denied verdict cached.
+	if _, err := s.Sweep(ctx, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if s.EACCESCount() != 1 {
+		t.Fatalf("EACCES count = %d, want 1", s.EACCESCount())
+	}
+
+	// "PID reuse": the new owner's fd/ is readable and holds a DRM client.
+	fd := filepath.Join(proc, "101", "fd")
+	if err := os.Chmod(fd, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("/dev/dri/renderD128", filepath.Join(fd, "3")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(proc, "101", "fdinfo"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proc, "101", "fdinfo", "3"), fixture(t, "amdgpu_t0.txt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Sweep 2: inside the rescan window the cached verdict still skips it.
+	items, _ := s.Sweep(ctx, time.Unix(2, 0))
+	for _, it := range items {
+		if it.PID == 101 {
+			t.Fatal("cached verdict must skip between full rescans")
+		}
+	}
+	// Sweep 3: full rescan retries the denied PID and picks it up.
+	items, _ = s.Sweep(ctx, time.Unix(3, 0))
+	found := false
+	for _, it := range items {
+		if it.PID == 101 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("full rescan must retry denied PIDs (PID reuse)")
+	}
+	if s.EACCESCount() != 0 {
+		t.Fatalf("EACCES count after recovery = %d, want 0", s.EACCESCount())
+	}
+}
+
 func TestSweepMissingProc(t *testing.T) {
 	s := NewSweeper(SweeperOptions{ProcRoot: filepath.Join(t.TempDir(), "nope")})
 	if _, err := s.Sweep(context.Background(), time.Unix(0, 0)); err == nil {

@@ -11,6 +11,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/example/mcmon/internal/models"
 )
@@ -101,12 +102,17 @@ func synthetic() (models.CPUSnapshot, models.MemorySnapshot, []models.DiskSnapsh
 	svcs := []models.Service{
 		{ID: 1, Scope: models.ScopeSystem, Name: "sshd.service", Enabled: true, Running: true,
 			ActiveState: "active", LoadState: "loaded", PID: models.Some(uint32(812)),
-			Description: models.Some("OpenSSH Daemon")},
+			Description: models.Some("OpenSSH Daemon"),
+			// Usage is merged by the services runner (as in runServices):
+			// PID 812 is not in the process table, so its subtree is empty.
+			Usage: models.Some(models.UsageStats{})},
 		{ID: 2, Scope: models.ScopeSystem, Name: "cron.service", ActiveState: "inactive",
 			LoadState: "loaded", Description: models.Some("Periodic Command Scheduler")},
 		{ID: 3, Scope: models.ScopeUser, Name: "app-gnome-shell@autostart.service",
 			Enabled: true, Running: true, ActiveState: "active", LoadState: "loaded",
-			PID: models.Some(uint32(10)), User: models.Some("anima")},
+			PID: models.Some(uint32(10)), User: models.Some("anima"),
+			// MainPID 10's subtree: gnome-shell + gnome-helper.
+			Usage: models.Some(models.UsageStats{CPUPct: 5, MemoryBytes: 350 << 20, GPUPct: 22, GPUMemBytes: 2 << 30})},
 	}
 	return cpu, mem, disks, nets, gpus, table, svcs
 }
@@ -258,7 +264,7 @@ func TestTerminalTooSmall(t *testing.T) {
 }
 
 func TestWidthAndHeightInvariants(t *testing.T) {
-	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {100, 60}, {60, 20}, {120, 70}, {101, 49}, {110, 40}} {
 		for tab := 0; tab < tabCount; tab++ {
 			m := newTestModel(t, size[0], size[1])
 			m.tab = tab
@@ -291,6 +297,26 @@ func TestMixedRigGPUDevices(t *testing.T) {
 		!strings.Contains(gpuRows[1].label, "Arc Pro B60") ||
 		!strings.Contains(gpuRows[2].label, "Arc Pro B60") {
 		t.Fatalf("labels = %q %q %q", gpuRows[0].label, gpuRows[1].label, gpuRows[2].label)
+	}
+}
+
+// TestPerformanceDeviceOrder pins the display order: CPU, memory, GPUs, disks,
+// network. GPUs sit directly below memory so the compute devices are visible
+// without scrolling past every disk and interface.
+func TestPerformanceDeviceOrder(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	var kinds []string
+	for _, d := range m.devices() {
+		kinds = append(kinds, d.kind)
+	}
+	want := []string{"cpu", "mem", "gpu", "gpu", "gpu", "disk", "disk", "net"}
+	if len(kinds) != len(want) {
+		t.Fatalf("device kinds = %v, want %v", kinds, want)
+	}
+	for i := range want {
+		if kinds[i] != want[i] {
+			t.Fatalf("device kinds = %v, want %v", kinds, want)
+		}
 	}
 }
 
@@ -327,7 +353,7 @@ func TestGoldenViews(t *testing.T) {
 	if os.Getenv("UPDATE_GOLDEN") == "1" {
 		_ = os.MkdirAll("testdata/golden", 0o755)
 	}
-	for _, size := range [][2]int{{120, 40}, {80, 24}} {
+	for _, size := range [][2]int{{120, 40}, {80, 24}, {100, 50}} {
 		for tab := 0; tab < tabCount; tab++ {
 			m := newTestModel(t, size[0], size[1])
 			m.tab = tab
@@ -404,7 +430,7 @@ func TestMergedProcessStats(t *testing.T) {
 func TestAppsSigkillSendsSigkill(t *testing.T) {
 	var got []string
 	m := newTestModel(t, 120, 40)
-	m.opts.Actions.Kill = func(pid uint32, sig string) error {
+	m.opts.Actions.Kill = func(pid uint32, sig string, startTicks uint64) error {
 		got = append(got, fmt.Sprintf("%d:%s", pid, sig))
 		return nil
 	}
@@ -434,7 +460,7 @@ func TestAppsSigkillSendsSigkill(t *testing.T) {
 func TestAppsSigtermSendsSigterm(t *testing.T) {
 	var got []string
 	m := newTestModel(t, 120, 40)
-	m.opts.Actions.Kill = func(pid uint32, sig string) error {
+	m.opts.Actions.Kill = func(pid uint32, sig string, startTicks uint64) error {
 		got = append(got, sig)
 		return nil
 	}
@@ -531,7 +557,7 @@ func TestDetailGraphsPresent(t *testing.T) {
 			t.Fatalf("network detail has no %q sparkline", label)
 		}
 	}
-	gpu := m.gpuDetail(60, "0000:01:00.0")
+	gpu := m.gpuDetail(60, 40, "0000:01:00.0")
 	if !hasSpark(gpu, "vram graph") {
 		t.Fatalf("GPU detail has no VRAM graph:\n%s", strings.Join(gpu, "\n"))
 	}
@@ -542,7 +568,7 @@ func TestDetailGraphsPresent(t *testing.T) {
 func TestSelectionMarkerVisibleWithoutColour(t *testing.T) {
 	m := newTestModel(t, 120, 40)
 	m.tab = tabProcesses
-	m.procs.selKey = "10"
+	m.procs.selKey = "10:100"
 	body := m.renderProcesses()
 	found := false
 	for _, line := range strings.Split(body, "\n") {
@@ -644,5 +670,68 @@ func TestTabSwitchPublishesProcessVisibility(t *testing.T) {
 	m = press(t, m, "4")
 	if visible.Load() {
 		t.Fatal("Services tab did not mark the table hidden")
+	}
+}
+
+// TestOtherTabsUseSemanticColours checks the Apps, Processes and Services
+// tables colour values with the same severity rules as the Performance tab.
+func TestOtherTabsUseSemanticColours(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	t.Setenv("TERM", "xterm-256color")
+	t.Setenv("NO_COLOR", "")
+	m.pal = newPalette()
+	// A hot process gives the Processes tab a red CPU cell; it must not be the
+	// selected row (selected rows stay plain under reverse video).
+	m.table.Procs[50] = &models.Process{PID: 50, Parent: 1, Name: "hotproc",
+		State: models.StateRunning, Usage: models.UsageStats{CPUPct: 95}}
+	m.table.Procs[1].Children = append(m.table.Procs[1].Children, 50)
+	m.procs.selKey = "1:0"
+	m.apps.selKey = "org.gnome.Shell"
+	m.svc.selKey = "1"
+
+	cases := []struct {
+		tab  int
+		want string
+		why  string
+	}{
+		{tabProcesses, "38;5;167", "95% CPU is hot"},
+		{tabApps, "38;5;71", "Foot at 0.5% CPU is low"},
+		{tabServices, "38;5;71", "an active unit is green"},
+	}
+	for _, c := range cases {
+		m.tab = c.tab
+		out := m.render()
+		if !strings.Contains(out, c.want) {
+			t.Fatalf("tab %d (%s): no %s in:\n%s", c.tab, c.why, c.want, out)
+		}
+	}
+}
+
+// TestColouredTablesKeepLayout checks that styling table cells neither changes
+// the visible text nor the row widths: colours are applied to the padded cell.
+func TestColouredTablesKeepLayout(t *testing.T) {
+	plain := newTestModel(t, 120, 40) // NO_COLOR
+	for _, tab := range []int{tabApps, tabProcesses, tabServices} {
+		plain.tab = tab
+		want := strings.Split(plain.render(), "\n")
+
+		col := newTestModel(t, 120, 40)
+		t.Setenv("TERM", "xterm-256color")
+		t.Setenv("NO_COLOR", "")
+		col.pal = newPalette()
+		col.tab = tab
+		got := strings.Split(col.render(), "\n")
+
+		if len(got) != len(want) {
+			t.Fatalf("tab %d: %d lines, want %d", tab, len(got), len(want))
+		}
+		for i := range want {
+			if stripped := ansi.Strip(got[i]); stripped != want[i] {
+				t.Fatalf("tab %d line %d text changed:\n got %q\nwant %q", tab, i, stripped, want[i])
+			}
+			if lipgloss.Width(got[i]) != lipgloss.Width(want[i]) {
+				t.Fatalf("tab %d line %d width %d, want %d", tab, i, lipgloss.Width(got[i]), lipgloss.Width(want[i]))
+			}
+		}
 	}
 }

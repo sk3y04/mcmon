@@ -12,6 +12,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
+	"github.com/example/mcmon/internal/aggregator"
 	"github.com/example/mcmon/internal/collectors"
 	"github.com/example/mcmon/internal/models"
 )
@@ -26,6 +27,7 @@ type (
 	GPUMsg  collectors.Update[[]models.GPUSnapshot]
 	ProcMsg collectors.Update[models.ProcessTable]
 	SvcMsg  collectors.Update[[]models.Service]
+	ZFSMsg  collectors.Update[[]models.ZFSPool]
 )
 
 // LogsMsg carries the journal tail of a service (fetched in a Cmd).
@@ -51,12 +53,15 @@ type Feeds struct {
 	GPU  chan collectors.Update[[]models.GPUSnapshot]
 	Proc chan collectors.Update[models.ProcessTable]
 	Svc  chan collectors.Update[[]models.Service]
+	ZFS  chan collectors.Update[[]models.ZFSPool]
 }
 
 // Actions are the side effects the TUI may request. They run inside Cmds, never
-// in Update/View.
+// in Update/View. Kill receives the starttime captured when the user confirmed
+// the action and MUST re-verify it against the live process before signalling
+// (PID-reuse guard).
 type Actions struct {
-	Kill    func(pid uint32, signal string) error
+	Kill    func(pid uint32, signal string, startTicks uint64) error
 	Service func(svc models.Service, action string) error
 	Logs    func(svc models.Service) ([]string, error)
 }
@@ -95,13 +100,16 @@ type tabState struct {
 	merged   bool // Processes: merged subtree stats
 }
 
-// confirmation is a pending y/n question.
+// confirmation is a pending y/n question. ticks records the starttime of every
+// PID the action targets, captured at confirmation time: a PID that exited or
+// was reused before the user answers must not be signalled.
 type confirmation struct {
 	question string
 	action   string
 	name     string
 	pid      uint32
 	svc      models.Service
+	ticks    map[uint32]uint64
 }
 
 // Model is the root model.
@@ -119,8 +127,22 @@ type Model struct {
 	gpus   []models.GPUSnapshot
 	table  models.ProcessTable
 	svcs   []models.Service
-	warns  []string
+	zpools []models.ZFSPool
+	warns  []warnEntry
 	uptime uint64
+
+	// dataGen advances on every data message and layout toggle that changes
+	// derived state; devCache/ovFrame* are rebuilt only when it moves, so a
+	// keypress or wheel event does not re-derive the whole device list/frame.
+	dataGen       uint64
+	devGen        uint64
+	devCache      []perfDevice
+	ovFrameGen    uint64
+	ovFrameW      int
+	ovFrameH      int
+	ovFrameFocus  int
+	ovFrameLines  []string
+	ovFrameBounds [][2]int
 
 	devSel int
 	rings  map[string]*Ring
@@ -135,6 +157,20 @@ type Model struct {
 	confirm   *confirmation
 	drawer    *drawerState
 	status    string
+
+	// Performance list state: collapse virtual/container interfaces and/or
+	// hide idle disks and NICs.
+	showVirtual bool
+	hideIdle    bool
+	// expandZFS lists a ZFS pool's member disks beneath its pool row; when
+	// false (default) the members collapse into the single selectable pool row.
+	expandZFS bool
+	// Overview mode shows CPU, memory and every GPU as live cards instead of
+	// the device list. ovFocus is the focused card index, ovScroll the
+	// viewport offset of the (scrollable) card frame.
+	overview bool
+	ovFocus  int
+	ovScroll int
 }
 
 type drawerState struct {
@@ -188,6 +224,9 @@ func (m Model) Init() tea.Cmd {
 	if c := m.rearmSvc(); c != nil {
 		cmds = append(cmds, c)
 	}
+	if c := m.rearmZFS(); c != nil {
+		cmds = append(cmds, c)
+	}
 	return tea.Batch(cmds...)
 }
 
@@ -239,14 +278,49 @@ func (m Model) rearmSvc() tea.Cmd {
 	}
 	return wait(m.opts.Feeds.Svc, func(u collectors.Update[[]models.Service]) tea.Msg { return SvcMsg(u) })
 }
+func (m Model) rearmZFS() tea.Cmd {
+	if m.opts.Feeds.ZFS == nil {
+		return nil
+	}
+	return wait(m.opts.Feeds.ZFS, func(u collectors.Update[[]models.ZFSPool]) tea.Msg { return ZFSMsg(u) })
+}
 
-func (m *Model) addWarnings(domain string, w []string) {
+// warnEntry is one collector warning with the sample time it arrived at, so
+// the footer can expire it instead of showing stale issues forever.
+type warnEntry struct {
+	msg string
+	at  time.Time
+}
+
+// warnTTL is how long a warning stays in the footer.
+const warnTTL = 15 * time.Second
+
+func (m *Model) addWarnings(domain string, w []string, at time.Time) {
 	for _, s := range w {
-		m.warns = append(m.warns, domain+": "+s)
+		m.warns = append(m.warns, warnEntry{domain + ": " + s, at})
 	}
 	if len(m.warns) > 6 {
 		m.warns = m.warns[len(m.warns)-6:]
 	}
+}
+
+// noteErr surfaces a hard collector error (including a contained panic) as a
+// warning; a monitor must never fail silently.
+func (m *Model) noteErr(domain string, err error, at time.Time) {
+	if err != nil {
+		m.addWarnings(domain, []string{err.Error()}, at)
+	}
+}
+
+// latestWarn returns the newest unexpired warning for the footer.
+func (m Model) latestWarn() string {
+	now := time.Now()
+	for i := len(m.warns) - 1; i >= 0; i-- {
+		if now.Sub(m.warns[i].at) <= warnTTL {
+			return m.warns[i].msg
+		}
+	}
+	return ""
 }
 
 // Update handles input and data.
@@ -254,45 +328,99 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width, m.height = msg.Width, msg.Height
+		if n := len(m.devices()); m.devSel >= n {
+			m.devSel = n - 1
+		}
+		if m.devSel < 0 {
+			m.devSel = 0
+		}
+		if m.overview {
+			// Re-derive the grid for the new orientation: the card rows and
+			// widths change with it, so re-anchor the viewport on the focus.
+			m.clampOverviewFocus()
+			m.revealOverviewFocus()
+		}
+		return m, nil
+	case tea.MouseMsg:
+		// The wheel scrolls the Overview cards; the rest of the UI does not
+		// take mouse input, and View only asks for mouse reports in Overview.
+		if m.overviewOn() {
+			switch msg.Mouse().Button {
+			case tea.MouseWheelUp:
+				m.scrollOverview(-3)
+			case tea.MouseWheelDown:
+				m.scrollOverview(3)
+			}
+		}
 		return m, nil
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case CPUMsg:
 		m.cpu = msg.Snap
 		m.uptime = msg.Snap.UptimeSeconds
-		m.addWarnings("cpu", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("cpu", msg.Warnings, msg.At)
+		m.noteErr("cpu", msg.Err, msg.At)
 		m.pushRings("cpu")
 		return m, m.rearmCPU()
 	case MemMsg:
 		m.mem = msg.Snap
-		m.addWarnings("memory", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("memory", msg.Warnings, msg.At)
+		m.noteErr("memory", msg.Err, msg.At)
 		m.pushRings("mem")
 		return m, m.rearmMem()
 	case DiskMsg:
 		m.disks = msg.Snap
-		m.addWarnings("disk", msg.Warnings)
-		m.pushRings("disk")
+		m.dataGen++
+		m.pushRings("disk", "zfs")
+		m.addWarnings("disk", msg.Warnings, msg.At)
+		m.noteErr("disk", msg.Err, msg.At)
 		return m, m.rearmDisk()
 	case NetMsg:
 		m.nets = msg.Snap
-		m.addWarnings("network", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("network", msg.Warnings, msg.At)
+		m.noteErr("network", msg.Err, msg.At)
 		m.pushRings("net")
 		return m, m.rearmNet()
 	case GPUMsg:
 		m.gpus = msg.Snap
-		m.addWarnings("gpu", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("gpu", msg.Warnings, msg.At)
+		m.noteErr("gpu", msg.Err, msg.At)
 		m.pushRings("gpu")
+		m.clampOverviewFocus()
 		return m, m.rearmGPU()
 	case ProcMsg:
 		m.table = msg.Snap
-		m.addWarnings("process", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("process", msg.Warnings, msg.At)
+		m.noteErr("process", msg.Err, msg.At)
 		m.clampSelection()
 		return m, m.rearmProc()
 	case SvcMsg:
 		m.svcs = msg.Snap
-		m.addWarnings("service", msg.Warnings)
+		m.dataGen++
+		m.addWarnings("service", msg.Warnings, msg.At)
+		m.noteErr("service", msg.Err, msg.At)
 		m.clampSelection()
 		return m, m.rearmSvc()
+	case ZFSMsg:
+		m.zpools = msg.Snap
+		m.dataGen++
+		m.addWarnings("zfs", msg.Warnings, msg.At)
+		m.noteErr("zfs", msg.Err, msg.At)
+		// Topology changes can add/remove pool rows; keep the cursor in range
+		// and on a navigable row.
+		if n := len(m.devices()); m.devSel >= n {
+			m.devSel = n - 1
+		}
+		if m.devSel < 0 {
+			m.devSel = 0
+		}
+		m.ensureDevVisible()
+		return m, m.rearmZFS()
 	case LogsMsg:
 		if m.drawer != nil && m.drawer.name == msg.Name {
 			m.drawer.lines, m.drawer.err = msg.Lines, msg.Err
@@ -331,6 +459,10 @@ func (m *Model) pushRings(kinds ...string) {
 				m.pushRing(d.key+":read", disk.ReadBps)
 				m.pushRing(d.key+":write", disk.WriteBps)
 			}
+		case "zfs":
+			readBps, writeBps, _, _, _ := m.poolStats(d.id)
+			m.pushRing(d.key+":read", readBps)
+			m.pushRing(d.key+":write", writeBps)
 		case "net":
 			for _, n := range m.nets {
 				if n.Name != d.id {
@@ -382,9 +514,25 @@ func (m *Model) clampSelection() {
 // View renders. In Bubble Tea v2 View returns tea.View and screen options are
 // declared on it.
 func (m Model) View() tea.View {
-	v := tea.NewView(m.render())
+	v := tea.NewView(m.safeRender())
 	v.AltScreen = true
+	// Mouse reports are only needed to wheel-scroll the Performance Overview;
+	// leaving them off elsewhere keeps text selection working in the terminal.
+	if m.overviewOn() {
+		v.MouseMode = tea.MouseModeCellMotion
+	}
 	return v
+}
+
+// safeRender contains a render panic: one bad snapshot must degrade to an
+// error frame, never take the monitor down.
+func (m Model) safeRender() (out string) {
+	defer func() {
+		if r := recover(); r != nil {
+			out = fmt.Sprintf("mcmon: render error: %v\npress q to quit", r)
+		}
+	}()
+	return m.render()
 }
 
 func (m Model) render() string {
@@ -422,6 +570,11 @@ func (m Model) renderHeader() string {
 	var tabs []string
 	for i, name := range tabNames {
 		label := fmt.Sprintf(" %d %s ", i+1, name)
+		// Surface the Performance tab's mode: the Overview replaces the whole
+		// body, so the tab label has to say which view is on screen.
+		if i == tabPerformance && m.overview {
+			label = fmt.Sprintf(" %d %s: Overview ", i+1, name)
+		}
 		if i == m.tab {
 			tabs = append(tabs, m.pal.tabSel.Render(label))
 		} else {
@@ -442,6 +595,9 @@ func (m Model) renderFooter() string {
 		return fit(m.pal.banner.Render(m.confirm.question+" [y/n]"), m.width)
 	}
 	line := m.helpLine()
+	if w := m.latestWarn(); w != "" {
+		line = "warning: " + w
+	}
 	if m.status != "" {
 		line = m.status
 	}
@@ -474,10 +630,13 @@ func (m Model) renderBody() string {
 	}
 }
 
-// row is one selectable line with stable identity.
+// row is one selectable line with stable identity. styles is optional and
+// parallel to cells: renderTable applies it to the padded cell, never to the
+// selected row (a nested SGR reset would break the reverse-video span).
 type row struct {
-	key   string
-	cells []string
+	key    string
+	cells  []string
+	styles []lipgloss.Style
 }
 
 // currentRows is the visible, sorted row list of the active tab.
@@ -550,6 +709,10 @@ func (m *Model) selectedRow() (row, bool) {
 
 // moveSelection moves the cursor by delta rows, clamped.
 func (m *Model) moveSelection(delta int) {
+	if m.tab == tabPerformance {
+		m.moveDevSelection(delta)
+		return
+	}
 	rows := m.currentRows()
 	if len(rows) == 0 {
 		return
@@ -624,20 +787,14 @@ func (m Model) UsageFor(p *models.Process) models.UsageStats {
 	if !m.procs.merged {
 		return p.Usage
 	}
-	return mergedUsage(m.table.Procs, p.PID, map[uint32]bool{})
+	return aggregator.MergedUsage(m.table.Procs, p.PID, map[uint32]bool{})
 }
 
-// mergedUsage is a local copy so the TUI does not import the aggregator.
-func mergedUsage(procs map[uint32]*models.Process, pid uint32, visited map[uint32]bool) models.UsageStats {
-	var out models.UsageStats
-	p, ok := procs[pid]
-	if !ok || visited[pid] {
-		return out
-	}
-	visited[pid] = true
-	out = p.Usage
-	for _, c := range p.Children {
-		out.Merge(mergedUsage(procs, c, visited))
-	}
-	return out
+// restricted reports whether the model runs with a restricted domain set
+// (some feeds wired, others not via --only). With no feeds at all (tests)
+// nothing counts as disabled.
+func (m Model) restricted() bool {
+	f := m.opts.Feeds
+	return f.CPU != nil || f.Mem != nil || f.Disk != nil || f.Net != nil ||
+		f.GPU != nil || f.Proc != nil || f.Svc != nil || f.ZFS != nil
 }

@@ -4,6 +4,8 @@ import "time"
 
 // Key identifies one DRM client as seen by one PID. drm-client-id is only
 // guaranteed unique per device, so the PCI address is part of the key.
+// PID reuse is handled by the client id itself: a new process opening the
+// device gets a fresh drm-client-id, hence a fresh key and a fresh baseline.
 type Key struct {
 	PDev   string
 	Client uint64
@@ -46,21 +48,6 @@ func NewTracker() *Tracker {
 // (process or fd closed).
 func (t *Tracker) EndCycle() {
 	t.last, t.cur = t.cur, make(map[Key]*entry, len(t.last))
-}
-
-// ForgetPID drops all entries of a PID (call when /proc/<pid>/stat starttime
-// changed, i.e. PID reuse).
-func (t *Tracker) ForgetPID(pid uint32) {
-	for k := range t.last {
-		if k.PID == pid {
-			delete(t.last, k)
-		}
-	}
-	for k := range t.cur {
-		if k.PID == pid {
-			delete(t.cur, k)
-		}
-	}
 }
 
 // Observe feeds one record taken at monotonic time now for pid.

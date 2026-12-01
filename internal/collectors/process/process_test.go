@@ -222,6 +222,47 @@ func TestMissingProcDegrades(t *testing.T) {
 	}
 }
 
+// TestDiskBpsAcrossRotation is the regression test for the io-rotation rate
+// bug: the byte delta spans memRotate ticks, so the rate must divide by the
+// time since the previous io READ, not the previous sample. PID 7 rotates on
+// odd ticks ((7+tick)%2==0); a constant 1 MiB/s workload must read 1 MiB/s on
+// every rotation tick, not 2 MiB/s.
+func TestDiskBpsAcrossRotation(t *testing.T) {
+	root := t.TempDir()
+	put := func(rel, content string) {
+		p := filepath.Join(root, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("stat", "cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0\n")
+	statLine := "7 (t) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n"
+	put("7/stat", statLine)
+	put("7/statm", "100 42 0 0 0 0 0\n")
+	put("7/io", "read_bytes: 0\nwrite_bytes: 0\n")
+
+	c := New(Options{ProcRoot: root})
+	ctx := context.Background()
+	t0 := time.Unix(1000, 0)
+
+	c.Collect(ctx, t0)                  // tick 1: first sight, reads io (0 bytes)
+	c.Collect(ctx, t0.Add(time.Second)) // tick 2: carry-forward for PID 7
+	// tick 3: rotation tick. 2 MiB read over 2 s => 1 MiB/s.
+	put("7/io", "read_bytes: 2097152\nwrite_bytes: 0\n")
+	procs, _ := c.Collect(ctx, t0.Add(2*time.Second))
+	near(t, "disk across rotation gap", procs[7].Usage.DiskBps, float64(1<<20))
+	// tick 4: carry-forward keeps the correct rate.
+	procs, _ = c.Collect(ctx, t0.Add(3*time.Second))
+	near(t, "disk carried", procs[7].Usage.DiskBps, float64(1<<20))
+	// tick 5: rotation again, another 2 MiB over 2 s.
+	put("7/io", "read_bytes: 4194304\nwrite_bytes: 0\n")
+	procs, _ = c.Collect(ctx, t0.Add(4*time.Second))
+	near(t, "disk second rotation", procs[7].Usage.DiskBps, float64(1<<20))
+}
+
 func TestLiveProcesses(t *testing.T) {
 	if _, err := os.Stat("/proc/self/stat"); err != nil {
 		t.Skip("no /proc")

@@ -27,6 +27,16 @@ type signalKind int
 const (
 	signalProps signalKind = iota
 	signalReload
+	// signalReconcile forces a full re-list AND property re-read. It is
+	// emitted when the signal channel overflowed (a PropertiesChanged was
+	// dropped), so the lost update is recovered instead of staying stale
+	// until the next daemon-reload.
+	signalReconcile
+	// signalUnitChurn marks a unit load/unload (UnitNew/UnitRemoved). It
+	// schedules a re-list on the NEXT poll but does not kick an immediate
+	// refresh: on a desktop host transient scopes churn constantly, and a
+	// full re-list per signal would cost more than the domain itself.
+	signalUnitChurn
 )
 
 // busSignal is one D-Bus signal, already decoded and detached from godbus.
@@ -94,16 +104,19 @@ type backend struct {
 	scope models.ServiceScope
 	busID string // "system-bus" / "user-bus"
 
-	cache       map[string]*models.Service
-	unitFiles   map[string]unitFileInfo
-	matched     map[string]bool
-	subscribed  bool
-	full        bool
-	initialised bool
-	lastFull    time.Time
-	warnings    []string
-	warned      map[string]bool
-	onReload    func()
+	cache      map[string]*models.Service
+	unitFiles  map[string]unitFileInfo
+	matched    map[string]bool
+	subscribed bool
+	full       bool
+	// reconcileProps makes the next fullRefresh re-read properties of cached
+	// units too (overflow recovery / periodic backstop), not just new ones.
+	reconcileProps bool
+	initialised    bool
+	lastFull       time.Time
+	warnings       []string
+	warned         map[string]bool
+	onReload       func()
 }
 
 // systemdCollector lists units from every available backend.
@@ -241,15 +254,33 @@ func (c *systemdCollector) Do(ctx context.Context, svc models.Service, a Action)
 		return b.api.Call(ctx, a, svc.Name)
 	}
 	if c.openrc != nil {
-		return fmt.Errorf("%s: %w", a, ErrPermission)
+		// Not a permission problem: the OpenRC fallback is read-only.
+		return fmt.Errorf("%s: unit actions are not supported on OpenRC", a)
 	}
 	return fmt.Errorf("no bus for scope %s", svc.Scope)
+}
+
+// Close releases the backend connections (D-Bus sockets, signal pumps).
+func (c *systemdCollector) Close() error {
+	var firstErr error
+	for _, b := range c.backends {
+		if err := b.api.Close(); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
 }
 
 // unsubscribedRefreshInterval bounds the full re-list when the bus refused our
 // match rules. Without signals a re-list is the only way to notice a change,
 // but doing it on every Collect costs seconds on a 300-unit host.
 const unsubscribedRefreshInterval = 30 * time.Second
+
+// reconcileInterval is the subscribed backstop: even with match rules in place,
+// signals can be dropped (channel overflow) or missed (a unit loading without
+// a file change). A bounded periodic re-list + property re-read guarantees the
+// cache converges; 60 s keeps the D-Bus cost ~12x below a per-poll re-list.
+const reconcileInterval = 60 * time.Second
 
 // refresh implements the listing algorithm (spec 1.12 steps 1-8).
 func (b *backend) refresh(ctx context.Context, now time.Time) []models.Service {
@@ -261,6 +292,10 @@ func (b *backend) refresh(ctx context.Context, now time.Time) []models.Service {
 		if now.Sub(b.lastFull) >= unsubscribedRefreshInterval {
 			b.fullRefresh(ctx, now)
 		}
+	case now.Sub(b.lastFull) >= reconcileInterval:
+		// Backstop for dropped/missed signals while subscribed.
+		b.reconcileProps = true
+		b.fullRefresh(ctx, now)
 	}
 	out := make([]models.Service, 0, len(b.cache))
 	for _, s := range b.cache {
@@ -295,6 +330,14 @@ func (b *backend) apply(sig busSignal) {
 		if b.onReload != nil {
 			b.onReload()
 		}
+	case signalReconcile:
+		b.full = true
+		b.reconcileProps = true
+		if b.onReload != nil {
+			b.onReload()
+		}
+	case signalUnitChurn:
+		b.full = true // picked up by the next poll, not an immediate re-list
 	case signalProps:
 		s, ok := b.cache[sig.Path]
 		if !ok {
@@ -356,12 +399,22 @@ func (b *backend) fullRefresh(ctx context.Context, now time.Time) {
 		}
 		if old, ok := b.cache[u.ObjectPath]; ok && b.subscribed {
 			// Signals keep the properties fresh; only the listed fields are
-			// updated here. Without signals the unit is rebuilt below.
+			// updated here. Without signals the unit is rebuilt below. A
+			// reconcile (overflow recovery / backstop) re-reads properties
+			// of cached units as well, so a dropped signal cannot freeze
+			// MainPID or ActiveState forever.
 			old.Name = u.Name
 			old.LoadState = u.LoadState
 			old.ActiveState = u.ActiveState
 			old.Running = u.ActiveState == "active"
 			old.Failed = u.ActiveState == "failed"
+			if b.reconcileProps {
+				if props, err := b.api.UnitProps(u.ObjectPath); err == nil {
+					applyProps(old, props)
+				} else {
+					b.warnOnce("props:"+u.ObjectPath, "systemd: properties of %s: %v", u.Name, err)
+				}
+			}
 			next[u.ObjectPath] = old
 			continue
 		}
@@ -384,16 +437,7 @@ func (b *backend) fullRefresh(ctx context.Context, now time.Time) {
 			s.FilePath = models.Some(f.Path)
 		}
 		if props, err := b.api.UnitProps(u.ObjectPath); err == nil {
-			if props.ActiveState != "" {
-				s.ActiveState = props.ActiveState
-				s.Running = props.ActiveState == "active"
-				s.Failed = props.ActiveState == "failed"
-			}
-			if props.MainPID != 0 {
-				s.PID = models.Some(props.MainPID)
-			}
-			s.User = optString(props.User)
-			s.Group = optString(props.Group)
+			applyProps(s, props)
 		} else {
 			b.warnOnce("props:"+u.ObjectPath, "systemd: properties of %s: %v", u.Name, err)
 		}
@@ -407,6 +451,24 @@ func (b *backend) fullRefresh(ctx context.Context, now time.Time) {
 	b.cache = next
 	b.initialised = true
 	b.full = false
+	b.reconcileProps = false
+}
+
+// applyProps overlays one D-Bus property read onto a service row. MainPID 0
+// clears the PID (the unit's main process exited).
+func applyProps(s *models.Service, props unitProps) {
+	if props.ActiveState != "" {
+		s.ActiveState = props.ActiveState
+		s.Running = props.ActiveState == "active"
+		s.Failed = props.ActiveState == "failed"
+	}
+	if props.MainPID != 0 {
+		s.PID = models.Some(props.MainPID)
+	} else {
+		s.PID = models.None[uint32]()
+	}
+	s.User = optString(props.User)
+	s.Group = optString(props.Group)
 }
 
 func (b *backend) warnOnce(key, format string, args ...any) {
@@ -422,6 +484,14 @@ func (b *backend) warnOnce(key, format string, args ...any) {
 func Start(c Collector) {
 	if s, ok := c.(interface{ Start() }); ok {
 		s.Start()
+	}
+}
+
+// Close releases the collector's bus connections. Like Start, it is a
+// package-level helper because the Collector interface shape is fixed.
+func Close(c Collector) {
+	if s, ok := c.(interface{ Close() error }); ok {
+		_ = s.Close()
 	}
 }
 

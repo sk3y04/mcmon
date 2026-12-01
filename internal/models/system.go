@@ -4,33 +4,38 @@ import "time"
 
 // CPUSnapshot mirrors magpie.cpu (types/src/cpu.proto) plus Go extras.
 type CPUSnapshot struct {
-	At              time.Time       `json:"at"`
-	Name            string          `json:"name"`
-	Sockets         int             `json:"sockets"`
-	LogicalCPUs     int             `json:"logical_cpus"`
-	UtilizationPct  float64         `json:"utilization_pct"`       // 0..100
-	KernelPct       float64         `json:"kernel_pct"`            // 0..100
-	PerThreadPct    []float64       `json:"per_thread_pct"`        // len == LogicalCPUs
-	PerThreadKernel []float64       `json:"per_thread_kernel_pct"` // len == LogicalCPUs
-	FreqMHz         Opt[float64]    `json:"freq_mhz"`
-	FreqSource      string          `json:"freq_source"` // "cpufreq" | "cpuinfo" | "bogomips"
-	BaseFreqMHz     Opt[float64]    `json:"base_freq_mhz"`
-	Governor        Opt[string]     `json:"governor"`
-	ScalingDriver   Opt[string]     `json:"scaling_driver"`
-	EPP             Opt[string]     `json:"epp"`
-	TempC           Opt[float64]    `json:"temp_c"`
-	PowerW          Opt[float64]    `json:"power_w"`
-	Virtualization  Opt[string]     `json:"virtualization"`
-	IsVM            bool            `json:"is_vm"`
-	L1Bytes         Opt[uint64]     `json:"l1_bytes"`
-	L2Bytes         Opt[uint64]     `json:"l2_bytes"`
-	L3Bytes         Opt[uint64]     `json:"l3_bytes"`
-	L4Bytes         Opt[uint64]     `json:"l4_bytes"`
-	Processes       int             `json:"processes"`
-	Threads         int             `json:"threads"`
-	Handles         Opt[uint64]     `json:"handles"`
-	UptimeSeconds   uint64          `json:"uptime_s"`
-	LoadAvg         [3]Opt[float64] `json:"load_avg"` // 1, 5, 15 min; spec extension (not in Magpie)
+	At              time.Time `json:"at"`
+	Name            string    `json:"name"`
+	Sockets         int       `json:"sockets"`
+	LogicalCPUs     int       `json:"logical_cpus"`
+	UtilizationPct  float64   `json:"utilization_pct"`       // 0..100
+	KernelPct       float64   `json:"kernel_pct"`            // 0..100
+	PerThreadPct    []float64 `json:"per_thread_pct"`        // len == LogicalCPUs
+	PerThreadKernel []float64 `json:"per_thread_kernel_pct"` // len == LogicalCPUs
+	// PerThreadTempC is the per-logical-CPU temperature when the platform
+	// exposes per-core sensors (Intel coretemp). It stays nil on drivers that
+	// only report a package/CCD temperature (AMD k10temp), so the UI can tell
+	// a real per-core reading from the package fallback.
+	PerThreadTempC []Opt[float64]  `json:"per_thread_temp_c,omitempty"`
+	FreqMHz        Opt[float64]    `json:"freq_mhz"`
+	FreqSource     string          `json:"freq_source"` // "cpufreq" | "cpuinfo" | "bogomips"
+	BaseFreqMHz    Opt[float64]    `json:"base_freq_mhz"`
+	Governor       Opt[string]     `json:"governor"`
+	ScalingDriver  Opt[string]     `json:"scaling_driver"`
+	EPP            Opt[string]     `json:"epp"`
+	TempC          Opt[float64]    `json:"temp_c"`
+	PowerW         Opt[float64]    `json:"power_w"`
+	Virtualization Opt[string]     `json:"virtualization"`
+	IsVM           bool            `json:"is_vm"`
+	L1Bytes        Opt[uint64]     `json:"l1_bytes"`
+	L2Bytes        Opt[uint64]     `json:"l2_bytes"`
+	L3Bytes        Opt[uint64]     `json:"l3_bytes"`
+	L4Bytes        Opt[uint64]     `json:"l4_bytes"`
+	Processes      int             `json:"processes"`
+	Threads        int             `json:"threads"`
+	Handles        Opt[uint64]     `json:"handles"`
+	UptimeSeconds  uint64          `json:"uptime_s"`
+	LoadAvg        [3]Opt[float64] `json:"load_avg"` // 1, 5, 15 min; spec extension (not in Magpie)
 }
 
 // MemorySnapshot mirrors magpie.memory plus the client composition formulas.

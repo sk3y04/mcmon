@@ -1,6 +1,13 @@
-// Package models holds immutable snapshot types shared by collectors, the
+// Package models holds the snapshot types shared by collectors, the
 // aggregator, the JSON dumper and the TUI. No package under internal/models
 // may import any other internal package.
+//
+// Snapshots are published read-only with ONE documented exception:
+// Process.Usage.GPUPct and GPUMemBytes are OWNED by aggregator.Build, which
+// recomputes them from zero on every call (the GPU merge lives there, not in
+// the process collector). Build is idempotent, but a process map must never be
+// shared across goroutines while Build runs, and consumers must treat every
+// other field as immutable after publication.
 package models
 
 import "encoding/json"

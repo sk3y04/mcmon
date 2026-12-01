@@ -181,7 +181,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 	s.BaseFreqMHz, s.Governor, s.ScalingDriver, s.EPP = c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp
 	s.Virtualization, s.IsVM = c.stat.virt, c.stat.isVM
 	s.L1Bytes, s.L2Bytes, s.L3Bytes, s.L4Bytes = c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4
-	s.TempC = readTemp(c.sysRoot)
+	s.TempC, s.PerThreadTempC = readTemps(c.sysRoot, s.LogicalCPUs)
 	s.PowerW = c.rapl.power(c.sysRoot, now)
 	if !s.PowerW.OK && !c.raplWarned {
 		c.raplWarned = true

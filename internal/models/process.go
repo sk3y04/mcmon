@@ -66,7 +66,10 @@ type App struct {
 	Usage   UsageStats `json:"usage"`
 }
 
-// ProcessTable is one consistent process snapshot.
+// ProcessTable is one consistent process snapshot. The GPU fields of every
+// Process.Usage are owned by aggregator.Build (see the package doc): Build
+// mutates them in place and is idempotent; all other fields are read-only
+// after publication.
 type ProcessTable struct {
 	At    time.Time           `json:"at"`
 	Procs map[uint32]*Process `json:"procs"`

@@ -46,13 +46,19 @@ type prevStat struct {
 	readBytes, writeBytes uint64
 	startTicks            uint64
 	at                    time.Time
-	mem, swap             uint64
-	diskBps               float64
+	// ioAt is when readBytes/writeBytes were last READ, not the last sample
+	// time: the io counters advance only every memRotate ticks, so the disk
+	// rate must divide by now-ioAt, never by now-at (which would overstate
+	// the rate by the rotation factor).
+	ioAt      time.Time
+	mem, swap uint64
+	diskBps   float64
 }
 
 // memRotate is the number of ticks over which /proc/<pid>/{status,io} are
 // re-read. Reading them every tick costs more than the rest of the collector on
-// a 1000-PID host; rates stay exact because every PID carries its own timestamp.
+// a 1000-PID host; rates stay exact because the disk delta is divided by the
+// time since the previous io READ (prevStat.ioAt), not the nominal interval.
 const memRotate = 2
 
 // Collector samples every process once per call.
@@ -68,6 +74,7 @@ type Collector struct {
 	share     mapsCache
 	tick      uint64
 	ncpu      int
+	ncpuAt    time.Time
 	warnings  []string
 	mu        sync.Mutex
 	shortPIDs int
@@ -108,6 +115,22 @@ func New(o Options) *Collector {
 
 func (*Collector) Name() string { return "process" }
 
+// StartTicks reads field 22 (starttime) of <procRoot>/<pid>/stat. It is the
+// PID-reuse guard: a caller about to signal a PID re-reads this immediately
+// before kill(2) and compares it with the value captured when the user chose
+// the process. ok is false when the PID exited or stat is unreadable.
+func StartTicks(procRoot string, pid uint32) (uint64, bool) {
+	b, err := os.ReadFile(procRoot + "/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
+	if err != nil {
+		return 0, false
+	}
+	si, ok := parseStat(b)
+	if !ok {
+		return 0, false
+	}
+	return si.starttime, true
+}
+
 // TakeWarnings implements collectors.Warner.
 func (c *Collector) TakeWarnings() []string {
 	w := c.warnings
@@ -126,7 +149,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 		c.warn("process: proc: %v", err)
 		return map[uint32]*models.Process{}, nil
 	}
-	c.ncpu = c.countCPUs()
+	c.ncpu = c.cpuCount(now)
 	c.refreshMaps(ctx, now, pids)
 	c.tick++
 	c.shortPIDs, c.eaccesIO = 0, 0
@@ -245,17 +268,25 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 		io := readIO(base)
 		if io.ok {
 			st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
-			if seen {
-				if dt := now.Sub(prev.at).Seconds(); dt > 0 {
+			st.ioAt = now
+			if seen && !prev.ioAt.IsZero() {
+				// Divide by the time since the last io READ: the byte delta
+				// spans memRotate ticks, not one.
+				if dt := now.Sub(prev.ioAt).Seconds(); dt > 0 {
 					st.diskBps = float64(fsutil.SatSub(io.readBytes, prev.readBytes)+fsutil.SatSub(io.writeBytes, prev.writeBytes)) / dt
 				}
 			}
-		} else if _, err := os.Stat(base + "/io"); err != nil && os.IsPermission(err) {
-			c.noteEACCESIO()
+		} else {
+			// io unreadable: carry the previous baseline AND its timestamp so
+			// the next successful read still divides by the true elapsed time.
+			st.readBytes, st.writeBytes, st.ioAt, st.diskBps = prev.readBytes, prev.writeBytes, prev.ioAt, prev.diskBps
+			if _, err := os.Stat(base + "/io"); err != nil && os.IsPermission(err) {
+				c.noteEACCESIO()
+			}
 		}
 	} else {
 		st.mem, st.swap, st.diskBps = prev.mem, prev.swap, prev.diskBps
-		st.readBytes, st.writeBytes = prev.readBytes, prev.writeBytes
+		st.readBytes, st.writeBytes, st.ioAt = prev.readBytes, prev.writeBytes, prev.ioAt
 	}
 	p.Usage.MemoryBytes = st.mem
 	p.Usage.SwapBytes = st.swap
@@ -339,6 +370,20 @@ func (c *Collector) listPIDs() ([]uint32, error) {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
 	return out, nil
+}
+
+// ncpuRefresh bounds how often the logical-CPU census is re-read: it changes
+// only on CPU hot-plug, and /proc/stat is already parsed by the cpu collector.
+const ncpuRefresh = 5 * time.Second
+
+// cpuCount returns the cached logical-CPU count, refreshing it at most every
+// ncpuRefresh.
+func (c *Collector) cpuCount(now time.Time) int {
+	if c.ncpu == 0 || now.Sub(c.ncpuAt) >= ncpuRefresh {
+		c.ncpu = c.countCPUs()
+		c.ncpuAt = now
+	}
+	return c.ncpu
 }
 
 // countCPUs counts cpuN lines so process percentages can be normalised.

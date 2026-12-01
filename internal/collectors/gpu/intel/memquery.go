@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"os"
+	"runtime"
 
 	"golang.org/x/sys/unix"
 )
@@ -43,8 +44,15 @@ type MemInfo struct {
 	UsedKnown bool // false when the caller lacks CAP_PERFMON/CAP_SYS_ADMIN
 }
 
+// heapBuf allocates a buffer that MUST live on the heap: its address is passed
+// to the kernel as an integer (embedded in another buffer), where the GC cannot
+// see it as a reference. Returning the slice from a //go:noinline function
+// forces escape analysis to heap-allocate it; a stack buffer could move under
+// the kernel's feet. Every caller must additionally runtime.KeepAlive the
+// buffer until the ioctl that consumes its address has returned.
+//
 //go:noinline
-func heapBuf(n int) []byte { return make([]byte, n) } // MUST live on the heap: its address is passed to the kernel as an integer
+func heapBuf(n int) []byte { return make([]byte, n) }
 
 func ioctl(fd uintptr, req uintptr, p []byte) error {
 	_, _, e := unix.Syscall(unix.SYS_IOCTL, fd, req, uintptr(unsafePointer(p)))
@@ -67,6 +75,7 @@ func QueryXe(cardPath string) (MemInfo, error) {
 	if err := ioctl(fd, ioctlXeDeviceQuery, q); err != nil {
 		return MemInfo{}, err
 	}
+	runtime.KeepAlive(q)
 	size := native.Uint32(q[12:]) // kernel wrote the required size
 	if size < 8 {
 		return MemInfo{}, errors.New("xe: empty mem_regions reply")
@@ -76,6 +85,10 @@ func QueryXe(cardPath string) (MemInfo, error) {
 	if err := ioctl(fd, ioctlXeDeviceQuery, q); err != nil {
 		return MemInfo{}, err
 	}
+	// q holds data's address as an integer the GC cannot trace: keep both
+	// alive until the kernel is done with them.
+	runtime.KeepAlive(q)
+	runtime.KeepAlive(data)
 	return ParseXeRegions(data)
 }
 
@@ -121,6 +134,8 @@ func QueryI915(cardPath string) (MemInfo, error) {
 	if err := ioctl(fd, ioctlI915Query, q); err != nil {
 		return MemInfo{}, err
 	}
+	runtime.KeepAlive(q)
+	runtime.KeepAlive(item)
 	length := int32(native.Uint32(item[8:]))
 	if length < 16 {
 		return MemInfo{}, errors.New("i915: query unsupported or empty")
@@ -130,6 +145,9 @@ func QueryI915(cardPath string) (MemInfo, error) {
 	if err := ioctl(fd, ioctlI915Query, q); err != nil {
 		return MemInfo{}, err
 	}
+	runtime.KeepAlive(q)
+	runtime.KeepAlive(item)
+	runtime.KeepAlive(data)
 	return ParseI915Regions(data)
 }
 
