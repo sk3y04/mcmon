@@ -20,7 +20,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // statusTimeout bounds a zpool query so a stuck pool never blocks the runner.

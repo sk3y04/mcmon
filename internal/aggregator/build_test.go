@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 func mkProc(pid uint32, cpu float64, mem uint64, kids ...uint32) *models.Process {

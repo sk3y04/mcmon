@@ -1,6 +1,6 @@
 package drmfd
 
-import "github.com/example/mcmon/internal/models"
+import "github.com/sk3y04/mcmon/internal/models"
 
 // Usage turns a tracker Result + the raw record into the unified per-process
 // shape. integrated selects the memory key for iGPUs.

@@ -1,13 +1,13 @@
 package intel
 
 import (
-	"github.com/example/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/sysfsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // energyState tracks the monotonic 64-bit energy counter of one device.

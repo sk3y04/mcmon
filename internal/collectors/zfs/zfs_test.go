@@ -11,7 +11,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // statusFixture is a realistic `zpool status -P` document: a raidz2 of eight

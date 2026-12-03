@@ -7,7 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // handleKey implements every binding of spec Phase 6.

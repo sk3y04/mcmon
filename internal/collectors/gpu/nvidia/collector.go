@@ -9,8 +9,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Options configures the collector.

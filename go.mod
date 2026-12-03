@@ -1,4 +1,4 @@
-module github.com/example/mcmon
+module github.com/sk3y04/mcmon
 
 go 1.27
 

@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // openrcBackend is the no-systemd fallback for Gentoo/OpenRC hosts. The state

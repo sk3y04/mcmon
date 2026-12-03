@@ -12,9 +12,9 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/example/mcmon/internal/aggregator"
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/aggregator"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Msg types: one per domain. They wrap collectors.Update so the TUI can show

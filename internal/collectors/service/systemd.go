@@ -14,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // ErrPermission is returned when polkit refuses an action (or no agent is

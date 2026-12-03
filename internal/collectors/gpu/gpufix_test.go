@@ -3,7 +3,7 @@ package gpu
 import (
 	"testing"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 func proc(gpu float64, mem uint64) models.GPUProcessUsage {

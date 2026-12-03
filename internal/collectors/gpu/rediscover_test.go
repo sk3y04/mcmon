@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/collectors/gpu/intel"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/intel"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // fakeGpu is a vendor collector whose device set can change between Discover

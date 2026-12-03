@@ -1,6 +1,11 @@
 GO ?= go
 BIN := mcmon
 
+# Release version: the nearest tag when building from a git checkout, so
+# `mcmon --version` identifies the build. Override with VERSION=... .
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0)
+LDFLAGS := -X main.version=$(VERSION)
+
 # NVIDIA support stays opt-in at the source level (-tags nvml; the stub is the
 # fallback so builds without the NVIDIA stack still run), but `make build`
 # auto-enables it when libnvidia-ml is present on the build host. The tagged
@@ -10,12 +15,16 @@ BIN := mcmon
 NVML ?= $(shell ldconfig -p 2>/dev/null | grep -q 'libnvidia-ml\.so\.1' && echo 1 || echo 0)
 ifeq ($(NVML),1)
 BUILD_TAGS := -tags nvml
+# go-nvml's bindings reference NVML entry points that newer drivers mark
+# deprecated; the headers emit dozens of warnings per build. Suppress that class
+# for this build only, so `make build` stays readable.
+BUILD_ENV := CGO_CFLAGS=-Wno-deprecated-declarations
 endif
 
 .PHONY: build test vet fmt gate clean budget cap
 
 build:
-	$(GO) build $(BUILD_TAGS) -o $(BIN) ./cmd/mcmon
+	$(BUILD_ENV) $(GO) build $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mcmon
 
 # Grant CAP_PERFMON so the xe PMU device-utilisation counter works without root
 # (Intel GPUs). `make build` strips file capabilities, so re-run this afterwards.
@@ -49,7 +58,7 @@ gate:
 	  $(GO) test -race ./... && echo "test -race: ok"; \
 	  if [ "$(NVML)" = "1" ]; then \
 	    tmp=$$(mktemp); \
-	    if $(GO) build -tags nvml -o $$tmp ./cmd/mcmon && $$tmp --version >/dev/null; then \
+	    if $(BUILD_ENV) $(GO) build -tags nvml -o $$tmp ./cmd/mcmon && $$tmp --version >/dev/null; then \
 	      rm -f $$tmp; echo "nvml tagged build: starts ok"; \
 	    else \
 	      rm -f $$tmp; echo "nvml tagged build: FAILED to start"; exit 1; \

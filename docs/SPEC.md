@@ -1,5 +1,10 @@
 # Mission Center / Magpie Telemetry Core → Go TUI System Monitor: Implementation Specification
 
+> Historical document. This is the specification `mcmon` was implemented from,
+> published with the code as the record of what was specified and why. The
+> user-facing documentation is the [README](../README.md); implementation
+> decisions that deviate from this text are in [DECISIONS.md](DECISIONS.md).
+
 Target consumer: autonomous coding agent. Style: normative, deterministic. Every rule marked `[V]` was read directly in source or kernel docs at the pinned revision; every rule marked `[D]` is a deliberate deviation or Go-specific decision made for the port; `[?]` is an open item to verify on real hardware.
 
 Normative keywords: MUST, MUST NOT, SHOULD, MAY.
@@ -16,7 +21,7 @@ Normative keywords: MUST, MUST NOT, SHOULD, MAY.
 | 5 | Licensing and clean-room note | constraints |
 | App. A–E | Reference code, fdinfo fixtures with expected numbers, extra test vectors, open items, sources | verbatim files and tests |
 
-Order of work: Phase 1 → 6, each gated by `gofmt`, `go vet`, `go build` (with and without CGO), `go test -race`. A companion archive `mcmon_reference_scaffold.tar.gz` contains every Appendix A file in its final path, so the agent can unpack it instead of re-typing code.
+Order of work: Phase 1 → 6, each gated by `gofmt`, `go vet`, `go build` (with and without CGO), `go test -race`. The Appendix A code is included in this repository at the paths shown.
 
 Tags: `[V]` verified in source/kernel docs; `[D]` deliberate deviation; `[?]` unverified, see Appendix D.
 
@@ -562,7 +567,7 @@ Bubble Tea v2 API rules the agent MUST follow (source: https://github.com/charmb
 
 ### 2.3 Repository layout
 
-Module path: use `github.com/<owner>/<name>`; this document uses `github.com/example/mcmon` and the binary name `mcmon`. Replace both consistently with one `sed`.
+Module path: `github.com/sk3y04/mcmon`; binary name `mcmon`.
 
 ```
 mcmon/
@@ -1160,8 +1165,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // ErrVendorAbsent is returned by Discover when the vendor stack is not present
@@ -1217,9 +1222,9 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/mcmon/internal/aggregator"
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/aggregator"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // FdinfoItem is one parsed DRM fdinfo record attributed to a PID.
@@ -1435,8 +1440,8 @@ package service
 import (
 	"context"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Action is a unit control verb.
@@ -1502,8 +1507,8 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Msg types: one per domain. They wrap collectors.Update so the TUI can show
@@ -1590,9 +1595,9 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
-	"github.com/example/mcmon/internal/tui"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/tui"
 )
 
 type nopCPU struct{}
@@ -2028,20 +2033,20 @@ Position of this project:
 
 1. The Go code is a new implementation. It uses (a) Linux kernel user-space interfaces (`/proc`, `/sys`, DRM fdinfo, hwmon, ioctl UAPI structs) documented by the kernel (https://docs.kernel.org/gpu/drm-usage-stats.html, https://docs.kernel.org/gpu/xe/xe-drm-usage-stats.html, https://docs.kernel.org/gpu/amdgpu/thermal.html), (b) the systemd D-Bus interface specification (`org.freedesktop.systemd1`), (c) the NVML API through the permissively available `go-nvml` bindings, and (d) algorithms re-described in this document in prose, formulas and test vectors.
 2. No Rust or C source from Mission Center, Magpie or nvtop is copied or mechanically translated. The agent MUST NOT open, paste or transliterate those files while implementing; it works from this specification only. File names in this document are provenance pointers, not code to port.
-3. Facts, formulas, interface paths, numeric constants and compatibility behaviours (for example the exec-resolution tables and the nvtop-style percent rounding) are functional specifications of interoperability and are expressed here as data and prose. If the project is later published, choose its licence deliberately; GPL-3.0-or-later is the conservative option if any doubt about derivation arises, and the MIT `app-detection` material may be reused with attribution.
-4. `go-nvml` is Apache-2.0 licensed `[?]` (verify in its `LICENSE` before redistribution); `bubbletea`, `lipgloss`, `bubbles`, `godbus/dbus` and `x/sys` are permissive (MIT/BSD-3) `[?]` (verify with `go-licenses report ./...` before release).
+3. Facts, formulas, interface paths, numeric constants and compatibility behaviours (for example the exec-resolution tables and the nvtop-style percent rounding) are functional specifications of interoperability and are expressed here as data and prose. This repository is published under **GPL-3.0-or-later** (see `LICENSE`), the conservative choice given the GPL-3.0-or-later upstream; `NOTICE` records the provenance and the clean-room position.
+4. Dependency licences were verified from the modules' own `LICENSE` files before release: `go-nvml` is Apache-2.0; `bubbletea`, `lipgloss`, `godbus/dbus` and `x/sys` are MIT/BSD-3. `THIRD_PARTY_NOTICES.md` lists every direct and indirect module with its licence.
 5. This is an engineering note, not legal advice.
 
 ---
 
 ## Appendix A. Reference code (compile-verified)
 
-All files below were compiled and tested with Go 1.27.4 against `charm.land/bubbletea/v2 v2.2.0`, `charm.land/lipgloss/v2 v2.1.1`, `github.com/NVIDIA/go-nvml v0.13.4-1`, `golang.org/x/sys v0.50.0`: `go vet ./...` clean, `go test -race ./...` pass, `CGO_ENABLED=0 go build ./...` pass. Module path in the files is `github.com/example/mcmon`; rewrite it with `grep -rl 'github.com/example/mcmon' . | xargs sed -i 's#github.com/example/mcmon#github.com/<owner>/<name>#g'`. They were written for this project (clean-room, from the kernel documentation and the algorithm descriptions in Section 1).
+All files below were compiled and tested with Go 1.27.4 against `charm.land/bubbletea/v2 v2.2.0`, `charm.land/lipgloss/v2 v2.1.1`, `github.com/NVIDIA/go-nvml v0.13.4-1`, `golang.org/x/sys v0.50.0`: `go vet ./...` clean, `go test -race ./...` pass, `CGO_ENABLED=0 go build ./...` pass. The files are in this repository under module path `github.com/sk3y04/mcmon`. They were written for this project (clean-room, from the kernel documentation and the algorithm descriptions in Section 1).
 
 Direct dependencies in `go.mod` (let `go mod tidy` add the indirect set; `bubbles/v2` and `dbus/v5` are not imported by the reference files, so `go mod tidy` only keeps them once Phase 5/6 code imports them):
 
 ```
-module github.com/example/mcmon
+module github.com/sk3y04/mcmon
 
 go 1.27
 
@@ -2360,7 +2365,7 @@ func clamp(v float64) float64 {
 // internal/collectors/gpu/drmfd/vendormap.go
 package drmfd
 
-import "github.com/example/mcmon/internal/models"
+import "github.com/sk3y04/mcmon/internal/models"
 
 // Usage turns a tracker Result + the raw record into the unified per-process
 // shape. integrated selects the memory key for iGPUs.
@@ -2450,7 +2455,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 func load(t *testing.T, name string) Record {
@@ -2652,8 +2657,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // fakeXe is an Intel/xe-like DRM backend with no device-level utilisation.
@@ -2750,8 +2755,8 @@ import (
 
 	"github.com/NVIDIA/go-nvml/pkg/nvml"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 type Collector struct {
@@ -2925,8 +2930,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Collector is the no-op NVIDIA backend used when built without CGO or with
@@ -3206,7 +3211,7 @@ Note: the ioctl layer is verified by unit tests on synthetic replies and the com
 // internal/aggregator/gpufix.go
 package aggregator
 
-import "github.com/example/mcmon/internal/models"
+import "github.com/sk3y04/mcmon/internal/models"
 
 func minF(a, b float64) float64 {
 	if a < b {
@@ -3264,7 +3269,7 @@ package aggregator
 import (
 	"testing"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 func proc(gpu float64, mem uint64) models.GPUProcessUsage {
@@ -3319,7 +3324,7 @@ package aggregator
 import (
 	"sort"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // MergedUsage returns p.Usage plus the usage of its whole descendant subtree.
@@ -3408,7 +3413,7 @@ import (
 	"reflect"
 	"testing"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 func tree() map[uint32]*models.Process {

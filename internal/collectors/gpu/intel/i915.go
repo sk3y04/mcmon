@@ -3,8 +3,8 @@ package intel
 import (
 	"path/filepath"
 
-	"github.com/example/mcmon/internal/collectors/gpu/sysfsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // i915Clocks reads the GT frequencies. gt_cur_freq_mhz and gt_max_freq_mhz sit

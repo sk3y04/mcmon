@@ -8,8 +8,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // FdinfoItem is one parsed DRM fdinfo record attributed to a PID.

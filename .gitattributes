@@ -1,0 +1,10 @@
+# Normalise line endings on checkout; the fixtures and golden frames are
+# compared byte-for-byte, so force LF for text everywhere. Their missing final
+# newlines and trailing spaces are preserved by git as-is.
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.gif binary
+*.gz binary
+*.zip binary

@@ -6,16 +6,16 @@ package intel
 import (
 	"context"
 	"fmt"
-	"github.com/example/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/collectors/gpu/sysfsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Options configures the collector.

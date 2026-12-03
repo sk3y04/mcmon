@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/process"
+	"github.com/sk3y04/mcmon/internal/collectors/process"
 )
 
 // mkProcRoot builds the smallest /proc tree the process collector accepts.

@@ -5,7 +5,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // TestSweepEveryKeepsBaselines is the regression test for the tracker wipe:

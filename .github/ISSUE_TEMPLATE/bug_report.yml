@@ -1,0 +1,78 @@
+name: Bug report
+description: Something is wrong with mcmon's output, layout or behaviour.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please redact hostnames, usernames and paths you
+        do not want public before pasting command output.
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: The observed behaviour, including the exact number or layout that looks wrong.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: If a metric disagrees with another tool, say which tool and paste both values.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. run ./mcmon --only=gpu
+        2. press 1 ...
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: mcmon version
+      description: Output of `mcmon --version`.
+    validations:
+      required: true
+  - type: input
+    id: kernel
+    attributes:
+      label: Kernel
+      description: Output of `uname -r`.
+    validations:
+      required: true
+  - type: input
+    id: distro
+    attributes:
+      label: Distribution and init system
+      placeholder: Gentoo, systemd (or OpenRC), ...
+    validations:
+      required: true
+  - type: input
+    id: gpu
+    attributes:
+      label: GPUs and drivers
+      description: Vendor, model and driver version, if the bug involves a GPU.
+  - type: input
+    id: terminal
+    attributes:
+      label: Terminal and size
+      placeholder: foot, 120x40 (`echo $TERM`, `stty size`)
+  - type: textarea
+    id: dump
+    attributes:
+      label: Relevant JSON
+      description: The affected domain from `mcmon --dump-json --only=<domain>`, redacted.
+      render: json
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - label: I searched existing issues for the same problem.
+          required: true
+        - label: I removed hostnames, usernames and private paths from pasted output.
+          required: true

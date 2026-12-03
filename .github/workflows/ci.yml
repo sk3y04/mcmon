@@ -1,0 +1,40 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  gate:
+    name: gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      # Actions are pinned to the commit each major tag resolved to when this
+      # workflow was written. Bump the SHA and the comment together.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # The same command contributors run locally: gofmt, vet, a cgo and a
+      # CGO_ENABLED=0 build, and go test -race. The NVML tagged build is skipped
+      # automatically on this runner (no libnvidia-ml), so it is not evidence
+      # for that path; docs/VERIFY_ON_HARDWARE.md records the live check.
+      - name: make gate
+        run: make gate
+
+      - name: go mod tidy is clean
+        run: go mod tidy -diff
+
+      - name: shellcheck scripts
+        run: shellcheck -S error $(git ls-files '*.sh')

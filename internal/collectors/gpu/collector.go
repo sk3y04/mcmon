@@ -4,8 +4,8 @@ import (
 	"context"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Feed adapts a Registry to the collectors.Collector contract so the GPU domain

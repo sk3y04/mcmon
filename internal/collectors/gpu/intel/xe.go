@@ -3,8 +3,8 @@ package intel
 import (
 	"path/filepath"
 
-	"github.com/example/mcmon/internal/collectors/gpu/sysfsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // xeClocks reads the per-tile GT frequency counters. Unlike i915 these live

@@ -5,9 +5,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // fakeXe is a minimal Intel/xe DRM backend so the mixed-vendor registry can be

@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/example/mcmon/internal/fsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // cacheSizes holds the per-level cache totals in bytes.

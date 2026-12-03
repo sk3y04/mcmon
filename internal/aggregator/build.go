@@ -4,8 +4,8 @@ import (
 	"math"
 	"time"
 
-	"github.com/example/mcmon/internal/aggregator/appmatch"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/aggregator/appmatch"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Build produces the ProcessTable of spec 3.4:

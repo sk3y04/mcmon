@@ -3,7 +3,7 @@ package aggregator
 import (
 	"sort"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // MergedUsage returns p.Usage plus the usage of its whole descendant subtree.

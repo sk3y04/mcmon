@@ -7,9 +7,9 @@ Spec references are to `docs/SPEC.md`.
 
 | # | Decision | Reason |
 |---|---|---|
-| M1 | Module path stays `github.com/example/mcmon`, binary `mcmon`. | The prompt did not supply an owner; the spec's example path is the conservative choice and every file already uses it. A single `sed` renames it later. |
+| M1 | Module path is `github.com/sk3y04/mcmon`, binary `mcmon`. | Matches the repository this tree is published at; the work started on the spec's placeholder `github.com/example/mcmon` and was renamed once, consistently, before the first public release. |
 | M2 | Toolchain: Go 1.27.3 (installed) with `go 1.27` in `go.mod`. Spec was authored with 1.27.4; no language features differ. | Nothing to install; gate passes on 1.27.3. |
-| M3 | `scaffold/` is git-ignored and never modified; files were copied out byte-for-byte (verified with `cmp`). | Prompt: scaffold is read-only reference. |
+| M3 | `scaffold/` (a private local copy of the Appendix A files) is git-ignored and was never modified; the files were copied out byte-for-byte (verified with `cmp`). It is not part of the published tree. | The scaffold was read-only reference material; the same files live at their real paths under `cmd/` and `internal/`. |
 
 ## Phase 1
 

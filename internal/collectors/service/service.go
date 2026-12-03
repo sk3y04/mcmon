@@ -4,8 +4,8 @@ package service
 import (
 	"context"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Action is a unit control verb.

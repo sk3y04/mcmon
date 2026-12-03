@@ -4,8 +4,8 @@ import (
 	"fmt"
 	"sort"
 
-	"github.com/example/mcmon/internal/aggregator"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/aggregator"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // procRoot returns the smallest PID (normally 1); it is hidden from the list.

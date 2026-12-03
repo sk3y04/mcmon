@@ -2,7 +2,7 @@
 // status (hybrid PSS), io, cmdline, exe, task counts and the children map.
 package process
 
-import "github.com/example/mcmon/internal/models"
+import "github.com/sk3y04/mcmon/internal/models"
 
 // statInfo is the subset of /proc/<pid>/stat the collector needs.
 type statInfo struct {

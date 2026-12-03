@@ -3,7 +3,7 @@ package network
 import (
 	"path/filepath"
 
-	"github.com/example/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 )
 
 // counters are the two byte counters of an interface.

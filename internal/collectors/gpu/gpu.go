@@ -7,8 +7,8 @@ import (
 	"errors"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // ErrVendorAbsent is returned by Discover when the vendor stack is not present

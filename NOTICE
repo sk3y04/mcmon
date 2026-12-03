@@ -1,0 +1,54 @@
+mcmon — a Linux system monitor for the terminal
+Copyright (C) 2026 Edgar Tadevosyan
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version. The full text is in LICENSE.
+
+This file records provenance and third-party attribution; it is not itself a
+licence.
+
+PROVENANCE
+
+mcmon is a new Go implementation of the telemetry model used by Mission Center
+and its Magpie backend. The behaviour (which kernel interface is read, which
+formula is applied, which edge case degrades how) was re-described in
+docs/SPEC.md from the upstream projects' published behaviour and the Linux
+kernel's user-space documentation, then implemented from that description.
+No Rust or C source from the upstream projects is copied or mechanically
+translated in this repository; file names in docs/SPEC.md are provenance
+pointers, not code to port.
+
+Upstream projects analysed for behaviour and pinned in docs/SPEC.md §0.1:
+
+  Mission Center (GTK client)   https://gitlab.com/mission-center-devs/mission-center
+                                GPL-3.0-or-later
+  Magpie / gng backend          https://gitlab.com/mission-center-devs/gng
+                                GPL-3.0-or-later
+  nvtop (vendored by Magpie)    https://github.com/Syllo/nvtop
+                                GPL-3.0
+  app-detection ("rummage")     https://gitlab.com/mission-center-devs/app-detection
+                                MIT — the desktop-entry / cgroup / exec matching
+                                rules were specified from this crate; attribution
+                                is given here as its licence requests.
+
+Interfaces used directly, from their own documentation:
+
+  Linux kernel user space — /proc, /sys, DRM fdinfo, hwmon, ioctl UAPI
+    https://docs.kernel.org/gpu/drm-usage-stats.html
+    https://docs.kernel.org/gpu/xe/xe-drm-usage-stats.html
+    https://docs.kernel.org/gpu/amdgpu/thermal.html
+  systemd D-Bus API — org.freedesktop.systemd1
+  NVIDIA Management Library (NVML) through github.com/NVIDIA/go-nvml (Apache-2.0)
+
+GO DEPENDENCIES
+
+The modules linked into the binary are listed, with their licences as found in
+their own LICENSE files, in THIRD_PARTY_NOTICES.md.
+
+TRADEMARKS
+
+"NVIDIA", "Intel", "AMD", "systemd" and other names are trademarks of their
+respective owners and are used only to describe the hardware and software this
+program reads.

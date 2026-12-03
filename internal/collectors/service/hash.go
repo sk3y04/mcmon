@@ -3,7 +3,7 @@ package service
 import (
 	"hash/fnv"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // ServiceID derives the stable uint64 id of a unit: FNV-1a 64 over

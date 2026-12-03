@@ -17,26 +17,28 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 
-	"github.com/example/mcmon/internal/aggregator"
-	"github.com/example/mcmon/internal/aggregator/appmatch"
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/collectors/cpu"
-	"github.com/example/mcmon/internal/collectors/disk"
-	"github.com/example/mcmon/internal/collectors/gpu"
-	"github.com/example/mcmon/internal/collectors/gpu/amd"
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
-	"github.com/example/mcmon/internal/collectors/gpu/intel"
-	"github.com/example/mcmon/internal/collectors/gpu/nvidia"
-	"github.com/example/mcmon/internal/collectors/memory"
-	"github.com/example/mcmon/internal/collectors/network"
-	"github.com/example/mcmon/internal/collectors/process"
-	"github.com/example/mcmon/internal/collectors/service"
-	"github.com/example/mcmon/internal/collectors/zfs"
-	"github.com/example/mcmon/internal/models"
-	"github.com/example/mcmon/internal/tui"
+	"github.com/sk3y04/mcmon/internal/aggregator"
+	"github.com/sk3y04/mcmon/internal/aggregator/appmatch"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/collectors/cpu"
+	"github.com/sk3y04/mcmon/internal/collectors/disk"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/amd"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/intel"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/nvidia"
+	"github.com/sk3y04/mcmon/internal/collectors/memory"
+	"github.com/sk3y04/mcmon/internal/collectors/network"
+	"github.com/sk3y04/mcmon/internal/collectors/process"
+	"github.com/sk3y04/mcmon/internal/collectors/service"
+	"github.com/sk3y04/mcmon/internal/collectors/zfs"
+	"github.com/sk3y04/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/tui"
 )
 
-const version = "0.1.0"
+// version is the release version. `make build` overrides it with
+// -ldflags "-X main.version=$(VERSION)"; a plain `go install` keeps this value.
+var version = "0.1.0"
 
 // domainSet parses --only.
 type domainSet map[string]bool

@@ -1,0 +1,23 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.go]
+indent_style = tab
+indent_size = 4
+
+[Makefile]
+indent_style = tab
+
+[*.md]
+trim_trailing_whitespace = false
+
+# Test fixtures and golden frames are byte-exact: trailing spaces and a missing
+# final newline are part of the expected data.
+[{internal/testdata/**,internal/tui/testdata/golden/**}]
+insert_final_newline = false
+trim_trailing_whitespace = false

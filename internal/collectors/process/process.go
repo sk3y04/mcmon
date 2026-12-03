@@ -3,7 +3,7 @@ package process
 import (
 	"context"
 	"fmt"
-	"github.com/example/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,7 +13,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // clockTicks is sysconf(_SC_CLK_TCK) for the Linux userspace ABI on every

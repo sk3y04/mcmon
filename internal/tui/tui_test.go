@@ -13,7 +13,7 @@ import (
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // synthetic returns a deterministic data set for the view tests.
@@ -110,7 +110,7 @@ func synthetic() (models.CPUSnapshot, models.MemorySnapshot, []models.DiskSnapsh
 			LoadState: "loaded", Description: models.Some("Periodic Command Scheduler")},
 		{ID: 3, Scope: models.ScopeUser, Name: "app-gnome-shell@autostart.service",
 			Enabled: true, Running: true, ActiveState: "active", LoadState: "loaded",
-			PID: models.Some(uint32(10)), User: models.Some("anima"),
+			PID: models.Some(uint32(10)), User: models.Some("user"),
 			// MainPID 10's subtree: gnome-shell + gnome-helper.
 			Usage: models.Some(models.UsageStats{CPUPct: 5, MemoryBytes: 350 << 20, GPUPct: 22, GPUMemBytes: 2 << 30})},
 	}

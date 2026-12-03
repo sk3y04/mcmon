@@ -6,3 +6,12 @@
 /*.gz
 /Mission Center*
 cover.out
+
+# editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+
+# build output
+/dist/

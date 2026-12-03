@@ -5,8 +5,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // TestProcRowKeyCarriesStartTicks pins the reuse-safe row identity: a reused

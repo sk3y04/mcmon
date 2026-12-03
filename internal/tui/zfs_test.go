@@ -4,7 +4,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // zfsFixture installs a raidz2 pool "tank" over sda/sdb/sdc plus a non-member

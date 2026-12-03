@@ -11,7 +11,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // DRMDevice is one /sys/class/drm/cardN entry.

@@ -1,0 +1,27 @@
+name: Feature request
+description: Propose a metric, a view or a behaviour change.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What is missing or awkward
+      description: Describe the situation, not just the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed behaviour
+      description: Where does it appear (tab, card, JSON field) and what should it show?
+    validations:
+      required: true
+  - type: input
+    id: interface
+    attributes:
+      label: Kernel or service interface
+      description: For a new metric, name the `/proc`, `/sys`, hwmon, fdinfo or D-Bus source if you know it.
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered

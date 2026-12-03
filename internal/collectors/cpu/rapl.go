@@ -1,12 +1,12 @@
 package cpu
 
 import (
-	"github.com/example/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"path/filepath"
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // raplEntry is one powercap package counter.

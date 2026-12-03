@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors/gpu/drmfd"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
 )
 
 // drmSweeper adapts drmfd.Sweeper to the FdinfoSweeper contract. It lives here

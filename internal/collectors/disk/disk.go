@@ -11,8 +11,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/example/mcmon/internal/fsutil"
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/fsutil"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // Options configures the collector.

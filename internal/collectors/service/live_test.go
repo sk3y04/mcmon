@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/models"
+	"github.com/sk3y04/mcmon/internal/models"
 )
 
 // TestLiveSystemd talks to the real bus; it skips on machines without systemd.

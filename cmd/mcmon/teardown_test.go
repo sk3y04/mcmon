@@ -6,7 +6,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/example/mcmon/internal/collectors"
+	"github.com/sk3y04/mcmon/internal/collectors"
 )
 
 // slowCollector counts in-flight samples so the test can prove the runner has

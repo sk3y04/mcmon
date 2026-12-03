@@ -1,6 +1,6 @@
 package gpu
 
-import "github.com/example/mcmon/internal/models"
+import "github.com/sk3y04/mcmon/internal/models"
 
 func minF(a, b float64) float64 {
 	if a < b {
