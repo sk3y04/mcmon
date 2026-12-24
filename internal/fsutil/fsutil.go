@@ -5,6 +5,8 @@ package fsutil
 
 import (
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 )
@@ -84,4 +86,35 @@ func SatSub(a, b uint64) uint64 {
 		return a - b
 	}
 	return 0
+}
+
+var systemBinDirs = []string{
+	"/usr/sbin",
+	"/sbin",
+	"/usr/bin",
+	"/bin",
+	"/usr/local/sbin",
+	"/usr/local/bin",
+	"/run/current-system/sw/bin",
+}
+
+// LookSystemPath locates an executable in fixed system directories rather than
+// searching the caller's PATH.
+func LookSystemPath(name string) (string, error) {
+	return lookInDirs(name, systemBinDirs)
+}
+
+func lookInDirs(name string, dirs []string) (string, error) {
+	if name == "" || strings.ContainsRune(name, '/') {
+		return "", exec.ErrNotFound
+	}
+	for _, dir := range dirs {
+		p := filepath.Join(dir, name)
+		fi, err := os.Stat(p)
+		if err != nil || fi.IsDir() || fi.Mode().Perm()&0o111 == 0 {
+			continue
+		}
+		return p, nil
+	}
+	return "", exec.ErrNotFound
 }

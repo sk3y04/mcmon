@@ -12,6 +12,11 @@ import (
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
+const (
+	killAppPrefix         = "kill-app:"
+	msgActionsUnavailable = "actions unavailable"
+)
+
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	return m.handleKeyInput(msg.String(), msg.Text)
 }
@@ -149,7 +154,7 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 		if m.tab == tabPerformance {
 			m = m.toggleOverview()
 		}
-	case "v":
+	case "v", "space":
 		if m.tab == tabPerformance {
 			m = m.toggleVirtual()
 		}
@@ -160,10 +165,6 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 	case "z":
 		if m.tab == tabPerformance {
 			m = m.toggleZFS()
-		}
-	case "space":
-		if m.tab == tabPerformance {
-			m = m.toggleVirtual()
 		}
 	case "enter":
 		return m.handleEnter()
@@ -330,7 +331,7 @@ func (m Model) handleSignal(key string) (tea.Model, tea.Cmd) {
 		}
 		m.confirm = &confirmation{
 			question: fmt.Sprintf("%s %s (%d %s)?", label, app.Name, len(app.Primary), unit),
-			action:   "kill-app:" + sig,
+			action:   killAppPrefix + sig,
 			name:     app.ID,
 			ticks:    ticks,
 		}
@@ -387,15 +388,15 @@ func (m Model) handleServiceAction(key string) (tea.Model, tea.Cmd) {
 
 func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 	switch {
-	case strings.HasPrefix(cf.action, "kill-app:"):
-		sig := strings.TrimPrefix(cf.action, "kill-app:")
+	case strings.HasPrefix(cf.action, killAppPrefix):
+		sig := strings.TrimPrefix(cf.action, killAppPrefix)
 		app, ok := m.appByKey(cf.name)
 		if !ok {
 			return m, nil
 		}
 		kill := m.opts.Actions.Kill
 		if kill == nil {
-			m.setStatus("actions unavailable")
+			m.setStatus(msgActionsUnavailable)
 			return m, nil
 		}
 		pids := append([]uint32(nil), app.Primary...)
@@ -424,7 +425,7 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 		sig := strings.TrimPrefix(cf.action, "kill:")
 		kill := m.opts.Actions.Kill
 		if kill == nil {
-			m.setStatus("actions unavailable")
+			m.setStatus(msgActionsUnavailable)
 			return m, nil
 		}
 		pid := cf.pid
@@ -440,7 +441,7 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 		action := strings.TrimPrefix(cf.action, "service:")
 		do := m.opts.Actions.Service
 		if do == nil {
-			m.setStatus("actions unavailable")
+			m.setStatus(msgActionsUnavailable)
 			return m, nil
 		}
 		svc := cf.svc

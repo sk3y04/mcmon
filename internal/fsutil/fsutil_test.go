@@ -98,3 +98,22 @@ func TestSatSub(t *testing.T) {
 		t.Fatalf("SatSub(7,7) = %d", got)
 	}
 }
+
+func TestLookInDirs(t *testing.T) {
+	dir := t.TempDir()
+	nonExec := write(t, dir, "plain", "#!/bin/sh\n")
+	if _, err := lookInDirs("plain", []string{dir}); err == nil {
+		t.Fatalf("non-executable %s should be skipped", nonExec)
+	}
+	bin := write(t, dir, "tool", "#!/bin/sh\n")
+	if err := os.Chmod(bin, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got, err := lookInDirs("tool", []string{t.TempDir(), dir})
+	if err != nil || got != bin {
+		t.Fatalf("lookInDirs(tool) = %q, %v; want %q", got, err, bin)
+	}
+	if _, err := lookInDirs("../tool", []string{dir}); err == nil {
+		t.Fatal("path traversal name must be rejected")
+	}
+}

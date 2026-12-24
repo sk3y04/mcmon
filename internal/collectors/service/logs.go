@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -24,9 +25,14 @@ func (c *systemdCollector) Logs(ctx context.Context, svc models.Service, n int) 
 	if svc.Scope == models.ScopeUser {
 		args = append(args, "--user")
 	}
+	bin, err := fsutil.LookSystemPath("journalctl")
+	if err != nil {
+		c.warnOnceGlobal("journalctl", "services: journalctl not available (%v)", err)
+		return nil, err
+	}
 	cctx, cancel := context.WithTimeout(ctx, journalTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "journalctl", args...).Output()
+	out, err := exec.CommandContext(cctx, bin, args...).Output()
 	if err != nil {
 		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, exec.ErrWaitDelay) {
 			c.warnOnceGlobal("journalctl", "services: journalctl not available (%v)", err)

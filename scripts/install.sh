@@ -32,12 +32,14 @@ EOF
 }
 
 die() {
-  printf 'mcmon install: %s\n' "$1" >&2
+  msg="$1"
+  printf 'mcmon install: %s\n' "$msg" >&2
   exit 1
 }
 
 need_cmd() {
-  command -v "$1" >/dev/null 2>&1 || die "required command not found: $1"
+  cmd="$1"
+  command -v "$cmd" >/dev/null 2>&1 || die "required command not found: $cmd"
 }
 
 while [ $# -gt 0 ]; do
@@ -95,20 +97,20 @@ fetch_file() {
   url="$1"
   dest="$2"
   if [ "$downloader" = "curl" ]; then
-    curl -fsSL --retry 3 -o "$dest" "$url"
+    curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "$dest" "$url"
   else
-    wget -qO "$dest" "$url"
+    wget --https-only --secure-protocol=TLSv1_2 -qO "$dest" "$url"
   fi
 }
 
 resolve_latest_version() {
   latest_url="https://github.com/${REPO}/releases/latest"
   if [ "$downloader" = "curl" ]; then
-    effective=$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url") || return 1
+    effective=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "$latest_url") || return 1
     tag="${effective##*/}"
   else
     api_url="https://api.github.com/repos/${REPO}/releases/latest"
-    tag=$(wget -qO- "$api_url" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1) || return 1
+    tag=$(wget --https-only --secure-protocol=TLSv1_2 --max-redirect=0 -qO- "$api_url" | sed -n 's/.*"tag_name":[[:space:]]*"\([^"]*\)".*/\1/p' | head -n 1) || return 1
   fi
   case "$tag" in
     v*) printf '%s\n' "$tag" ;;
@@ -168,11 +170,9 @@ else
 fi
 
 man_src=$(find "$tmpdir" -maxdepth 3 -type f -name mcmon.1 | head -n 1 || true)
-if [ -n "$man_src" ] && [ -n "$MAN_DIR" ]; then
-  if mkdir -p "$MAN_DIR" 2>/dev/null && [ -w "$MAN_DIR" ]; then
-    cp "$man_src" "${MAN_DIR}/mcmon.1"
-    chmod 0644 "${MAN_DIR}/mcmon.1"
-  fi
+if [ -n "$man_src" ] && [ -n "$MAN_DIR" ] && mkdir -p "$MAN_DIR" 2>/dev/null && [ -w "$MAN_DIR" ]; then
+  cp "$man_src" "${MAN_DIR}/mcmon.1"
+  chmod 0644 "${MAN_DIR}/mcmon.1"
 fi
 
 printf 'Installed mcmon %s to %s/mcmon\n' "$VERSION" "$INSTALL_DIR"

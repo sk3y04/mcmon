@@ -20,6 +20,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -91,9 +92,13 @@ func (c *Collector) warnOnce(key, format string, args ...any) {
 // zpoolStatus runs the real command. -P prints full vdev paths so members can
 // be resolved to kernel block names.
 func zpoolStatus(ctx context.Context) (string, error) {
+	bin, err := fsutil.LookSystemPath("zpool")
+	if err != nil {
+		return "", err
+	}
 	cctx, cancel := context.WithTimeout(ctx, statusTimeout)
 	defer cancel()
-	out, err := exec.CommandContext(cctx, "zpool", "status", "-P").Output()
+	out, err := exec.CommandContext(cctx, bin, "status", "-P").Output()
 	return string(out), err
 }
 
