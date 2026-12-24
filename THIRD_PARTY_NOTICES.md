@@ -2,13 +2,14 @@
 
 This file lists the Go modules linked into the `mcmon` binary and the licence
 of each, as detected from the `LICENSE` file shipped in the module itself
-(`go list -deps ./...`, mcmon v0.1.0). Full licence texts are in each module's
+(`go list -deps ./cmd/mcmon`, mcmon v1.0.0). Full licence texts are in each module's
 own repository; the versions are pinned in `go.mod`/`go.sum`.
 
 | Module | Version | Licence |
 |---|---|---|
 | `charm.land/bubbletea/v2` | `v2.2.0` | MIT |
 | `charm.land/lipgloss/v2` | `v2.1.1` | MIT |
+| `github.com/NVIDIA/go-nvml` *(optional, `-tags nvml` only)* | `v0.13.4-1` | Apache-2.0 |
 | `github.com/charmbracelet/colorprofile` | `v0.4.3` | MIT |
 | `github.com/charmbracelet/ultraviolet` | `v0.0.0-20261125122737-8ed499892fb4` | MIT |
 | `github.com/charmbracelet/x/ansi` | `v0.12.0` | MIT |

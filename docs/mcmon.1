@@ -1,0 +1,132 @@
+.TH MCMON 1 "December 2026" "mcmon 1.0.0" "User Commands"
+.SH NAME
+mcmon \- Linux terminal system monitor and JSON telemetry CLI
+.SH SYNOPSIS
+.B mcmon
+[\fIflags\fR]
+.SH DESCRIPTION
+.B mcmon
+is a Linux system monitor built with Bubble Tea. It displays live CPU, memory,
+disk (including ZFS pools), network, GPU (AMD, Intel i915/xe, and opt-in
+NVIDIA NVML), process, desktop application, and service (systemd/OpenRC)
+telemetry in an interactive terminal UI, or prints a deterministic JSON
+snapshot for scripts and dashboards.
+.SH OPTIONS
+.TP
+.B \-\-dump\-json
+Sample twice separated by \fB\-\-interval\fR, print the second sample as JSON
+(\fBschema_version: 1\fR) to stdout, and exit. Absent metrics are encoded as
+\fBnull\fR rather than zero.
+.TP
+.BI \-\-only= domains
+Comma-separated subset of domains to collect:
+\fBcpu\fR, \fBmemory\fR, \fBdisk\fR, \fBnetwork\fR, \fBgpu\fR,
+\fBprocesses\fR, \fBapps\fR, \fBservices\fR.
+Defaults to all domains. Selecting \fBapps\fR implies \fBprocesses\fR.
+.TP
+.BI \-\-interval= duration
+Sampling interval (default \fB1s\fR).
+.TP
+.BI \-\-proc\-root= path
+Root directory of the proc filesystem (default \fB/proc\fR).
+.TP
+.BI \-\-sys\-root= path
+Root directory of the sysfs filesystem (default \fB/sys\fR).
+.TP
+.BI \-\-cpu\-scale= mode
+Per-process CPU utilisation normalisation: \fBmachine\fR (0\(en100% across the
+whole host, default) or \fBcore\fR (0\(en100% per logical CPU).
+.TP
+.BI \-\-gpu\-proc\-every= N
+Run the DRM fdinfo per-process sweep every \fIN\fR ticks (default \fB1\fR).
+.TP
+.BI \-\-gpu\-rescan\-idle= N
+Rescan PIDs without DRM file descriptors every \fIN\fR sweeps (default \fB3\fR).
+.TP
+.B \-\-version
+Print version information and exit.
+.TP
+.B \-h, \-\-help
+Print usage summary and exit.
+.SH INTERACTIVE KEYS
+.TP
+.BR 1 \(en 4 ", " tab ", " shift+tab
+Switch between Performance, Apps, Processes, and Services tabs.
+.TP
+.BR j / k ", " up / down ", " pgup / pgdn ", " g / G
+Navigate rows, pages, or jump to top/bottom.
+.TP
+.BR h / l ", " left / right
+Switch devices on the Performance tab or move between cards on Overview.
+.TP
+.B o
+Toggle between the Performance Detail view and the Overview dashboard.
+.TP
+.B enter
+Expand/collapse an app, toggle a service's recent journal log drawer, or open
+the selected Overview card's Detail view.
+.TP
+.B /
+Filter the current table by name (or PID on Processes). Press \fBesc\fR to
+clear the filter; \fBctrl+u\fR and \fBctrl+w\fR edit the active query.
+.TP
+.BR s " / " S
+Cycle sort column / reverse sort direction.
+.TP
+.BR t " / " m
+On Processes: toggle tree/flat view and merged application stats.
+.TP
+.BR v " / " space
+Toggle the virtual/container summary row.
+.TP
+.BR z " / " i
+Toggle ZFS pool rows / hide idle devices.
+.TP
+.BR x " / " X
+Send SIGTERM / SIGKILL to the selected process or app (confirmation prompt
+with PID-reuse starttime guard).
+.TP
+.BR u ", " d ", " r ", " e ", " D
+On Services: start, stop, restart, enable, or disable the selected unit.
+.TP
+.B p
+Pause or resume live updates.
+.TP
+.B ?
+Toggle the centered keybindings help overlay.
+.TP
+.BR q ", " ctrl+c
+Quit.
+.SH ENVIRONMENT
+.TP
+.B MCMON_COLOR
+Set to \fBtheme\fR, \fBansi\fR, or \fB16\fR to map severity accents to terminal
+ANSI 0\(en15 colours instead of the default muted xterm 256-colour palette.
+.TP
+.B NO_COLOR
+When set to any non-empty value (or when \fBTERM=dumb\fR), disables all ANSI
+colour and styling escape sequences.
+.SH CAPABILITIES
+On Intel \fBxe\fR GPUs, device-wide PMU utilisation counters require
+\fBCAP_PERFMON\fR on the binary:
+.PP
+.RS
+.EX
+sudo setcap cap_perfmon+ep "$(command -v mcmon)"
+.EE
+.RE
+.PP
+Without \fBCAP_PERFMON\fR, \fBmcmon\fR degrades cleanly to per-process DRM
+fdinfo sums and records \fBattribution_limited: true\fR in \fB\-\-dump\-json\fR
+when unreadable clients exist.
+.SH FILES
+.TP
+.I /proc
+Process, CPU, memory, network, and DRM fdinfo statistics.
+.TP
+.I /sys
+Device topology, cpufreq, RAPL, hwmon, block devices, and DRM attributes.
+.SH LICENSE
+GPL-3.0-or-later. Copyright \(co 2026 Edgar Tadevosyan.
+.SH BUGS
+Report issues at \fIhttps://github.com/sk3y04/mcmon/issues\fR.

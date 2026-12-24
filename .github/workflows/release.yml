@@ -8,8 +8,25 @@ permissions:
   contents: write
 
 jobs:
+  verify:
+    name: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: vet and test
+        run: |
+          go vet ./...
+          go test -race ./...
+
   release:
     name: build and publish
+    needs: verify
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -19,26 +36,55 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # These are CGO_ENABLED=0 builds, so they ship the NVML stub: NVIDIA
-      # metrics need a local build with `make build` on a host that has
-      # libnvidia-ml. Everything else is identical to a local build.
-      - name: build linux binaries
+      # Static CGO_ENABLED=0 builds ship the NVML stub so they run on any Linux
+      # host without libc/driver coupling. NVIDIA metrics need a local build
+      # with `make build` (or `NVML=1 make build`) where libnvidia-ml.so.1 is
+      # installed.
+      - name: build and package linux releases
         env:
           VERSION: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           mkdir -p dist
           for arch in amd64 arm64; do
-            GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -trimpath \
+            bin="dist/mcmon-linux-${arch}"
+            GOOS=linux GOARCH="${arch}" CGO_ENABLED=0 go build -trimpath \
               -ldflags "-s -w -X main.version=${VERSION}" \
-              -o "dist/mcmon-linux-${arch}" ./cmd/mcmon
+              -o "${bin}" ./cmd/mcmon
+
+            pkg="mcmon-${VERSION}-linux-${arch}"
+            stage="dist/${pkg}"
+            mkdir -p "${stage}"
+            cp "${bin}" "${stage}/mcmon"
+            chmod 0755 "${stage}/mcmon"
+            cp README.md LICENSE NOTICE THIRD_PARTY_NOTICES.md CHANGELOG.md "${stage}/"
+            cp docs/mcmon.1 "${stage}/mcmon.1"
+            tar -C dist -czf "dist/${pkg}.tar.gz" "${pkg}"
+            rm -rf "${stage}"
           done
-          (cd dist && sha256sum mcmon-linux-* > SHA256SUMS)
+          (cd dist && sha256sum mcmon-linux-* mcmon-*.tar.gz > SHA256SUMS)
 
       - name: publish release
         env:
           GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ github.ref_name }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/* \
-            --title "${GITHUB_REF_NAME}" \
-            --generate-notes
+          set -euo pipefail
+          notes_file="dist/release-notes.md"
+          awk -v ver="${VERSION#v}" '
+            $0 ~ "^## \\[" ver "\\]" { found=1; next }
+            found && /^## \[/ { exit }
+            found { print }
+          ' CHANGELOG.md > "${notes_file}" || true
+
+          if [ -s "${notes_file}" ]; then
+            gh release create "${VERSION}" \
+              dist/mcmon-*.tar.gz dist/mcmon-linux-* dist/SHA256SUMS \
+              --title "mcmon ${VERSION}" \
+              --notes-file "${notes_file}"
+          else
+            gh release create "${VERSION}" \
+              dist/mcmon-*.tar.gz dist/mcmon-linux-* dist/SHA256SUMS \
+              --title "mcmon ${VERSION}" \
+              --generate-notes
+          fi

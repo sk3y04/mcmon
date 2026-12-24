@@ -43,46 +43,22 @@ func TestVisibilityFlagsTrackTabs(t *testing.T) {
 	}
 }
 
-// TestGPULimitedBanner checks that the GPU snapshot's attribution flag reaches
-// the persistent banner, and that Services (which shows no GPU data) hides it.
-func TestGPULimitedBanner(t *testing.T) {
+// TestGPUAttributionLimitedHasNoTopBanner confirms AttributionLimited stays on
+// the stored GPU snapshot (for JSON / callers) without adding a persistent top
+// banner row to the interactive TUI.
+func TestGPUAttributionLimitedHasNoTopBanner(t *testing.T) {
 	m := newTestModel(t, 120, 40)
-	next, _ := m.Update(GPUMsg{Snap: []models.GPUSnapshot{{AttributionLimited: true}}, At: time.Now()})
-	m = next.(Model)
-	if !m.gpuLimited {
-		t.Fatal("AttributionLimited did not reach the model")
+	intel := models.GPUSnapshot{
+		Static:             models.GPUStatic{ID: "0000:43:00.0", Vendor: models.VendorIntel, Name: "Arc"},
+		Dynamic:            models.GPUDynamic{UtilizationPct: models.Some(5.0), UtilizationSrc: "process_sum"},
+		AttributionLimited: true,
 	}
-	if out := m.render(); !strings.Contains(out, "GPU attribution limited") {
-		t.Fatal("banner missing from the frame")
-	}
-	m.tab = tabServices
-	if out := m.render(); strings.Contains(out, "GPU attribution limited") {
-		t.Fatal("banner must be hidden on Services")
-	}
-}
-
-// TestGPUBannerCapHintOnlyWhenNeeded pins the Intel hint: with a working device
-// counter (CAP_PERFMON) the banner must not tell the user to grant it, even
-// when hidden clients limit per-process attribution.
-func TestGPUBannerCapHintOnlyWhenNeeded(t *testing.T) {
-	m := newTestModel(t, 120, 40)
-	intel := models.GPUSnapshot{Static: models.GPUStatic{Vendor: models.VendorIntel}, AttributionLimited: true}
-
-	intel.Dynamic.UtilizationSrc = "device"
 	next, _ := m.Update(GPUMsg{Snap: []models.GPUSnapshot{intel}, At: time.Now()})
 	m = next.(Model)
-	out := m.render()
-	if !strings.Contains(out, "GPU attribution limited") {
-		t.Fatal("banner missing")
+	if len(m.gpus) != 1 || !m.gpus[0].AttributionLimited {
+		t.Fatalf("AttributionLimited not preserved on GPU snapshot: %+v", m.gpus)
 	}
-	if strings.Contains(out, "grant CAP_PERFMON") {
-		t.Fatal("capability hint shown although the device counter is in use")
-	}
-
-	intel.Dynamic.UtilizationSrc = "process_sum"
-	next, _ = m.Update(GPUMsg{Snap: []models.GPUSnapshot{intel}, At: time.Now()})
-	m = next.(Model)
-	if out := m.render(); !strings.Contains(out, "grant CAP_PERFMON") {
-		t.Fatal("capability hint missing when utilisation is process-derived")
+	if out := m.render(); strings.Contains(out, "GPU attribution limited") {
+		t.Fatal("unexpected GPU attribution top banner in TUI frame")
 	}
 }

@@ -82,8 +82,8 @@ func (s *Sweeper) Warnings() []string {
 	return w
 }
 
-// EACCESCount reports how many PIDs refused /proc/<pid>/fd in the last sweep.
-// The TUI uses it for the "GPU attribution limited to current user" banner.
+// EACCESCount reports how many PIDs refused /proc/<pid>/fd in the last sweep,
+// used to populate GPUSnapshot.AttributionLimited.
 func (s *Sweeper) EACCESCount() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()

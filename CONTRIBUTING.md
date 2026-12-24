@@ -69,9 +69,8 @@ Please include:
 - the relevant part of `mcmon --dump-json --only=<domain>`, with hostnames,
   usernames and paths you do not want public removed.
 
-Security-sensitive reports: please do not open a public issue with exploit
-details. There is no dedicated security address yet; open a minimal issue
-asking for a private channel and you will be contacted.
+Security-sensitive reports: please see [SECURITY.md](SECURITY.md) for private
+disclosure instructions rather than opening a public issue.
 
 ## License
 

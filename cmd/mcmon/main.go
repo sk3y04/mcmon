@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,9 +37,34 @@ import (
 	"github.com/sk3y04/mcmon/internal/tui"
 )
 
-// version is the release version. `make build` overrides it with
-// -ldflags "-X main.version=$(VERSION)"; a plain `go install` keeps this value.
-var version = "0.1.0"
+// version is injected at link time via -ldflags "-X main.version=...".
+// When empty, resolvedVersion falls back to Go module build info and then to
+// defaultVersion so `go install ...@v1.0.0` reports the tagged release version.
+var version = ""
+
+const defaultVersion = "1.0.0"
+
+func resolvedVersion() string {
+	return resolveVersion(version, func() string {
+		info, ok := debug.ReadBuildInfo()
+		if !ok {
+			return ""
+		}
+		return info.Main.Version
+	})
+}
+
+func resolveVersion(injected string, buildVersion func() string) string {
+	if v := strings.TrimSpace(injected); v != "" {
+		return v
+	}
+	if buildVersion != nil {
+		if v := strings.TrimSpace(buildVersion()); v != "" && v != "(devel)" {
+			return v
+		}
+	}
+	return defaultVersion
+}
 
 // domainSet parses --only.
 type domainSet map[string]bool
@@ -100,10 +126,16 @@ func main() {
 	flag.IntVar(&o.gpuEvery, "gpu-proc-every", 1, "run the DRM fdinfo process sweep every N ticks")
 	flag.IntVar(&o.gpuIdle, "gpu-rescan-idle", 3, "rescan PIDs without DRM fds every N sweeps")
 	flag.BoolVar(&o.showVer, "version", false, "print version and exit")
+	flag.Usage = func() {
+		w := flag.CommandLine.Output()
+		_, _ = fmt.Fprint(w, "mcmon - Linux terminal system monitor and JSON telemetry CLI\n\nUsage:\n  mcmon [flags]\n\nFlags:\n")
+		flag.PrintDefaults()
+		_, _ = fmt.Fprint(w, "\nEnvironment:\n  MCMON_COLOR=theme|ansi|16  use terminal ANSI 0-15 accent colours\n  NO_COLOR=1                 disable colour and styling (plain text)\n")
+	}
 	flag.Parse()
 
 	if o.showVer {
-		fmt.Println("mcmon", version)
+		fmt.Println("mcmon", resolvedVersion())
 		return
 	}
 	if o.interval <= 0 {

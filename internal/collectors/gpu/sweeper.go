@@ -31,8 +31,8 @@ func (d *drmSweeper) Sweep(ctx context.Context, now time.Time) ([]FdinfoItem, er
 // Warnings exposes the sweeper's accumulated non-fatal issues.
 func (d *drmSweeper) Warnings() []string { return d.s.Warnings() }
 
-// EACCESCount exposes how many PIDs refused fd/ in the last sweep, for the TUI
-// "GPU attribution limited to current user" banner.
+// EACCESCount exposes how many PIDs refused fd/ in the last sweep, used to
+// populate GPUSnapshot.AttributionLimited.
 func (d *drmSweeper) EACCESCount() int { return d.s.EACCESCount() }
 
 // Binder is implemented by collectors that can report which sysfs/hwmon files

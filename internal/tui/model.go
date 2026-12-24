@@ -133,20 +133,16 @@ type Model struct {
 	tab    int
 	pal    palette
 
-	cpu   models.CPUSnapshot
-	mem   models.MemorySnapshot
-	disks []models.DiskSnapshot
-	nets  []models.NetSnapshot
-	gpus  []models.GPUSnapshot
-	// gpuLimited is true when the last GPU sample could not read every DRM
-	// client (other users' GPU work is invisible); the banner explains why a
-	// per-process-derived utilisation may under-report.
-	gpuLimited bool
-	table      models.ProcessTable
-	svcs       []models.Service
-	zpools     []models.ZFSPool
-	warns      []warnEntry
-	uptime     uint64
+	cpu    models.CPUSnapshot
+	mem    models.MemorySnapshot
+	disks  []models.DiskSnapshot
+	nets   []models.NetSnapshot
+	gpus   []models.GPUSnapshot
+	table  models.ProcessTable
+	svcs   []models.Service
+	zpools []models.ZFSPool
+	warns  []warnEntry
+	uptime uint64
 
 	// dataGen advances on every data message and layout toggle that changes
 	// derived state; devCache/ovFrame* are rebuilt only when it moves, so a
@@ -378,8 +374,19 @@ func (m Model) activeStatus() string {
 }
 
 func (m *Model) addWarnings(domain string, w []string, at time.Time) {
+	prefix := domain + ": "
 	for _, s := range w {
-		m.warns = append(m.warns, warnEntry{domain + ": " + s, at})
+		// Short-lived processes exiting mid-scan are routine on any busy Linux
+		// host; keep the counter in --dump-json warnings without overwriting
+		// the interactive footer hint line every few seconds.
+		if domain == "process" && strings.Contains(s, "pids vanished between readdir and read") {
+			continue
+		}
+		msg := s
+		if !strings.HasPrefix(s, prefix) {
+			msg = prefix + s
+		}
+		m.warns = append(m.warns, warnEntry{msg, at})
 	}
 	if len(m.warns) > 6 {
 		m.warns = m.warns[len(m.warns)-6:]
@@ -479,13 +486,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.noteErr("gpu", msg.Err, msg.At)
 		if !m.paused {
 			m.gpus = msg.Snap
-			m.gpuLimited = false
-			for _, g := range msg.Snap {
-				if g.AttributionLimited {
-					m.gpuLimited = true
-					break
-				}
-			}
 			m.dataGen++
 			m.pushRings("gpu")
 			m.clampOverviewFocus()
@@ -641,11 +641,7 @@ func (m Model) safeRender() (out string) {
 }
 
 func (m Model) bodyHeight() int {
-	used := 2 // header + footer
-	if m.gpuBanner() != "" {
-		used++
-	}
-	return max(m.height-used, 1)
+	return max(m.height-2, 1) // header + footer
 }
 
 func (m Model) render() string {
@@ -659,7 +655,6 @@ func (m Model) render() string {
 		}, w, m.height)
 	}
 	header := m.renderHeader()
-	note := m.gpuBanner()
 	body := m.renderBody()
 	if m.showHelp {
 		body = m.renderHelp()
@@ -674,11 +669,7 @@ func (m Model) render() string {
 	for len(bodyLines) < bodyHeight {
 		bodyLines = append(bodyLines, fit("", m.width))
 	}
-	out := header + "\n"
-	if note != "" {
-		out += note + "\n"
-	}
-	return out + strings.Join(bodyLines, "\n") + "\n" + footer
+	return header + "\n" + strings.Join(bodyLines, "\n") + "\n" + footer
 }
 
 func (m Model) renderHelp() string {
@@ -726,35 +717,6 @@ func (m Model) renderHelp() string {
 		out = append(out, indent+l)
 	}
 	return clampLines(out, m.width, h)
-}
-
-// gpuBanner returns the persistent attribution banner required when the fdinfo
-// sweep could not read every DRM client. It is not a footer warning: the
-// condition lasts as long as other users hold GPU clients, so it must not
-// expire after warnTTL. Services does not show GPU data, so the line is hidden
-// there to keep that tab dense.
-func (m Model) gpuBanner() string {
-	if !m.gpuLimited || m.tab == tabServices {
-		return ""
-	}
-	var msg strings.Builder
-	msg.WriteString("GPU attribution limited to current user")
-	for _, g := range m.gpus {
-		if g.Static.Vendor != models.VendorIntel {
-			continue
-		}
-		// The hint only makes sense when the headline utilisation is actually
-		// derived from the process sum. With CAP_PERFMON the xe PMU sees every
-		// client, so the banner stays factual and does not nag for a capability
-		// the binary already has.
-		switch g.Dynamic.UtilizationSrc {
-		case "device", "max(device,process_sum)":
-			continue
-		}
-		msg.WriteString("; grant CAP_PERFMON for Intel device utilisation")
-		break
-	}
-	return m.pal.banner.Render(fit(msg.String(), m.width))
 }
 
 func (m Model) renderHeader() string {

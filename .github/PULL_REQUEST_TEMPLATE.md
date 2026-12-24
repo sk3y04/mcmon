@@ -6,7 +6,7 @@ Thanks for the pull request.
 
 ## How it was tested
 
-- [ ] `make gate` passes locally
+- [ ] `make check` passes locally
 - [ ] New or changed behaviour has a test that failed before the change
 - [ ] Golden frames regenerated only for the intended visual change, and the
       diff is explained below (if `internal/tui` was touched)

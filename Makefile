@@ -3,8 +3,11 @@ BIN := mcmon
 
 # Release version: the nearest tag when building from a git checkout, so
 # `mcmon --version` identifies the build. Override with VERSION=... .
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo 0.1.0)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v1.0.0)
 LDFLAGS := -X main.version=$(VERSION)
+PREFIX ?= /usr/local
+BINDIR ?= $(PREFIX)/bin
+MANDIR ?= $(PREFIX)/share/man/man1
 
 # NVIDIA support stays opt-in at the source level (-tags nvml; the stub is the
 # fallback so builds without the NVIDIA stack still run), but `make build`
@@ -23,15 +26,22 @@ endif
 
 GOLANGCI_LINT ?= golangci-lint
 
-.PHONY: build test vet lint fmt check gate clean budget cap
+.PHONY: build install uninstall test vet lint fmt check gate clean budget cap
 
 build:
 	$(BUILD_ENV) $(GO) build $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mcmon
 
+install: build
+	install -Dm755 $(BIN) $(DESTDIR)$(BINDIR)/$(notdir $(BIN))
+	install -Dm644 docs/mcmon.1 $(DESTDIR)$(MANDIR)/mcmon.1
+
+uninstall:
+	rm -f $(DESTDIR)$(BINDIR)/$(notdir $(BIN)) $(DESTDIR)$(MANDIR)/mcmon.1
+
 # Grant CAP_PERFMON so the xe PMU device-utilisation counter works without root
 # (Intel GPUs). `make build` strips file capabilities, so re-run this afterwards.
-# Uses doas by default; override with PRIV=... (e.g. PRIV=sudo) if needed.
-PRIV ?= doas
+# Auto-detects doas or sudo; override with PRIV=... if needed.
+PRIV ?= $(shell command -v doas >/dev/null 2>&1 && echo doas || echo sudo)
 cap: build
 	$(PRIV) setcap cap_perfmon+ep $(BIN)
 	@getcap $(BIN)

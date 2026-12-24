@@ -134,6 +134,15 @@ func TestWarningFooterShownAndExpired(t *testing.T) {
 	if !strings.Contains(m.renderFooter(), "fresh issue") {
 		t.Fatalf("fresh warning not in footer: %q", m.renderFooter())
 	}
+	m.addWarnings("process", []string{"process: already prefixed"}, time.Now())
+	if got := m.latestWarn(); got != "process: already prefixed" {
+		t.Fatalf("latestWarn doubled domain prefix: %q", got)
+	}
+	m.warns = nil
+	m.addWarnings("process", []string{"process: 2 pids vanished between readdir and read"}, time.Now())
+	if got := m.latestWarn(); got != "" {
+		t.Fatalf("routine vanished-PID notice should not hijack footer: %q", got)
+	}
 	m.warns = nil
 	m.addWarnings("gpu", []string{"stale issue"}, time.Now().Add(-warnTTL-time.Second))
 	if strings.Contains(m.renderFooter(), "stale issue") {
@@ -281,7 +290,7 @@ func TestAppsExpandedChildEnterAndSignal(t *testing.T) {
 	}
 }
 
-func TestGPUBannerPreservesBottomPaneBorder(t *testing.T) {
+func TestPaneBottomBorderPreserved(t *testing.T) {
 	for _, overview := range []bool{false, true} {
 		m := newTestModel(t, 120, 40)
 		m.overview = overview
@@ -295,9 +304,8 @@ func TestGPUBannerPreservesBottomPaneBorder(t *testing.T) {
 		if len(lines) != 40 {
 			t.Fatalf("overview=%v: %d lines, want 40", overview, len(lines))
 		}
-		// Line 38 (just above the footer) must still be the pane/card bottom border.
 		if !strings.Contains(lines[38], "╰") {
-			t.Fatalf("overview=%v: bottom border clipped by GPU banner:\n%s", overview, lines[38])
+			t.Fatalf("overview=%v: bottom border missing on line 38:\n%s", overview, lines[38])
 		}
 	}
 }

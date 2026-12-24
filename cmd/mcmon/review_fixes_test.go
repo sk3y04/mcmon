@@ -185,3 +185,18 @@ func TestNewMatcherIncludesUserDataHomeWhenXDGDataDirsSet(t *testing.T) {
 		t.Fatalf("DataDirs = %v, want [%q %q ...]", dirs, wantHome, sys)
 	}
 }
+
+func TestResolveVersion(t *testing.T) {
+	if got := resolveVersion("v1.0.0", func() string { return "v0.9.0" }); got != "v1.0.0" {
+		t.Fatalf("injected version = %q, want v1.0.0", got)
+	}
+	if got := resolveVersion("", func() string { return "v1.0.0" }); got != "v1.0.0" {
+		t.Fatalf("build info version = %q, want v1.0.0", got)
+	}
+	if got := resolveVersion("", func() string { return "(devel)" }); got != defaultVersion {
+		t.Fatalf("devel fallback = %q, want %q", got, defaultVersion)
+	}
+	if got := resolveVersion("", nil); got != defaultVersion {
+		t.Fatalf("nil fallback = %q, want %q", got, defaultVersion)
+	}
+}
