@@ -36,23 +36,23 @@ func put(t *testing.T, path string, b []byte) {
 // and a few name-derived kinds.
 func mkSys(t *testing.T) string {
 	sys := t.TempDir()
-	e := filepath.Join(sys, "class/net/eth0")
-	put(t, filepath.Join(e, "statistics/rx_bytes"), fixture(t, "sys/class/net/eth0/statistics/rx_bytes_t0"))
-	put(t, filepath.Join(e, "statistics/tx_bytes"), fixture(t, "sys/class/net/eth0/statistics/tx_bytes_t0"))
+	e := filepath.Join(sys, "class", "net", "eth0")
+	put(t, filepath.Join(e, "statistics", "rx_bytes"), fixture(t, "sys/class/net/eth0/statistics/rx_bytes_t0"))
+	put(t, filepath.Join(e, "statistics", "tx_bytes"), fixture(t, "sys/class/net/eth0/statistics/tx_bytes_t0"))
 	put(t, filepath.Join(e, "speed"), fixture(t, "sys/class/net/eth0/speed"))
-	put(t, filepath.Join(sys, "class/net/lo/statistics/rx_bytes"), []byte("1"))
-	put(t, filepath.Join(sys, "class/net/lo/statistics/tx_bytes"), []byte("1"))
-	put(t, filepath.Join(sys, "class/net/wlan0/statistics/rx_bytes"), []byte("10"))
-	put(t, filepath.Join(sys, "class/net/wlan0/statistics/tx_bytes"), []byte("20"))
-	if err := os.MkdirAll(filepath.Join(sys, "class/net/wlan0/wireless"), 0o755); err != nil {
+	put(t, filepath.Join(sys, "class", "net", "lo", "statistics", "rx_bytes"), []byte("1"))
+	put(t, filepath.Join(sys, "class", "net", "lo", "statistics", "tx_bytes"), []byte("1"))
+	put(t, filepath.Join(sys, "class", "net", "wlan0", "statistics", "rx_bytes"), []byte("10"))
+	put(t, filepath.Join(sys, "class", "net", "wlan0", "statistics", "tx_bytes"), []byte("20"))
+	if err := os.MkdirAll(filepath.Join(sys, "class", "net", "wlan0", "wireless"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	put(t, filepath.Join(sys, "class/net/eth1/statistics/rx_bytes"), []byte("1"))
-	put(t, filepath.Join(sys, "class/net/eth1/statistics/tx_bytes"), []byte("1"))
-	put(t, filepath.Join(sys, "class/net/eth1/speed"), []byte("-1"))
+	put(t, filepath.Join(sys, "class", "net", "eth1", "statistics", "rx_bytes"), []byte("1"))
+	put(t, filepath.Join(sys, "class", "net", "eth1", "statistics", "tx_bytes"), []byte("1"))
+	put(t, filepath.Join(sys, "class", "net", "eth1", "speed"), []byte("-1"))
 	for _, n := range []string{"bn0", "docker0", "veth1a", "wg0", "br0"} {
-		put(t, filepath.Join(sys, "class/net", n, "statistics/rx_bytes"), []byte("1"))
-		put(t, filepath.Join(sys, "class/net", n, "statistics/tx_bytes"), []byte("1"))
+		put(t, filepath.Join(sys, "class", "net", n, "statistics", "rx_bytes"), []byte("1"))
+		put(t, filepath.Join(sys, "class", "net", n, "statistics", "tx_bytes"), []byte("1"))
 	}
 	return sys
 }
@@ -94,7 +94,7 @@ func TestRatesAndLinkSpeed(t *testing.T) {
 		t.Errorf("kind = %s", eth.Kind)
 	}
 
-	put(t, filepath.Join(sys, "class/net/eth0/statistics/rx_bytes"),
+	put(t, filepath.Join(sys, "class", "net", "eth0", "statistics", "rx_bytes"),
 		fixture(t, "sys/class/net/eth0/statistics/rx_bytes_t1"))
 	second, _ := c.Collect(ctx, t0.Add(2*time.Second))
 	eth = find(t, second, "eth0")
@@ -114,8 +114,10 @@ func TestCounterReset(t *testing.T) {
 	c := New(Options{SysRoot: sys})
 	ctx := context.Background()
 	t0 := time.Unix(1000, 0)
-	c.Collect(ctx, t0)
-	put(t, filepath.Join(sys, "class/net/eth0/statistics/rx_bytes"),
+	if _, err := c.Collect(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
+	put(t, filepath.Join(sys, "class", "net", "eth0", "statistics", "rx_bytes"),
 		fixture(t, "sys/class/net/eth0/statistics/rx_bytes_reset"))
 	ns, _ := c.Collect(ctx, t0.Add(time.Second))
 	if got := find(t, ns, "eth0").RxBps; got != 0 {
@@ -213,12 +215,12 @@ func TestAddressRefreshReplacesNotAppends(t *testing.T) {
 func TestAddressRefreshDropsRemovedInterface(t *testing.T) {
 	sys := mkSys(t)
 	c := New(Options{SysRoot: sys})
-	c.addrsFn = func(name string) []string { return []string{"10.0.0.1/8"} }
+	c.addrsFn = func(string) []string { return []string{"10.0.0.1/8"} }
 	now := time.Now()
 	if _, err := c.Collect(context.Background(), now); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.RemoveAll(filepath.Join(sys, "class/net/eth0")); err != nil {
+	if err := os.RemoveAll(filepath.Join(sys, "class", "net", "eth0")); err != nil {
 		t.Fatal(err)
 	}
 	snap, err := c.Collect(context.Background(), now.Add(11*time.Second))

@@ -53,7 +53,7 @@ func (m Model) pane(title string, content []string, width, height int, active bo
 
 	out := make([]string, 0, height)
 	out = append(out, top)
-	for i := 0; i < innerH; i++ {
+	for i := range innerH {
 		line := ""
 		if i < len(content) {
 			line = content[i]
@@ -87,19 +87,16 @@ func (m Model) gridParts(left, right []kvCell, width int) []string {
 			return strings.Repeat(" ", colW)
 		}
 		style := c.style
-		if style.GetForeground() == nil {
+		if style.GetForeground() == (lipgloss.NoColor{}) {
 			style = m.pal.value
 		}
 		v := truncateWidth(c.value, colW-labelW)
 		line := m.pal.label.Render(PadRight(Truncate(c.label, labelW), labelW)) + style.Render(v)
 		return PadRight(line, colW)
 	}
-	n := len(left)
-	if len(right) > n {
-		n = len(right)
-	}
+	n := max(len(right), len(left))
 	out := make([]string, 0, n)
-	for i := 0; i < n; i++ {
+	for i := range n {
 		var l, r kvCell
 		if i < len(left) {
 			l = left[i]

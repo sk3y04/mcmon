@@ -37,12 +37,12 @@ func copyTree(t *testing.T, src string) string {
 		t.Fatal(err)
 	}
 	for _, d := range []string{"amdgpu", "xe", "i915"} {
-		_ = os.MkdirAll(filepath.Join(dst, "bus/pci/drivers", d), 0o755)
+		_ = os.MkdirAll(filepath.Join(dst, "bus", "pci", "drivers", d), 0o755)
 	}
 	for _, c := range []struct{ card, drv string }{
 		{"card0", "amdgpu"}, {"card1", "xe"}, {"card2", "i915"},
 	} {
-		link := filepath.Join(dst, "class/drm", c.card, "device/driver")
+		link := filepath.Join(dst, "class", "drm", c.card, "device", "driver")
 		_ = os.Remove(link)
 		if err := os.Symlink("../../../../bus/pci/drivers/"+c.drv, link); err != nil {
 			t.Fatal(err)
@@ -90,7 +90,7 @@ func TestDiscover(t *testing.T) {
 
 func TestXeSampleAndPower(t *testing.T) {
 	sys := copyTree(t, fixtureSys)
-	hw := filepath.Join(sys, "class/drm/card1/device/hwmon/hwmon5")
+	hw := filepath.Join(sys, "class", "drm", "card1", "device", "hwmon", "hwmon5")
 	put(t, filepath.Join(hw, "energy1_input"), "1000000000\n")
 
 	c := NewWithOptions(Options{SysRoot: sys})
@@ -183,5 +183,65 @@ func TestAbsentVendor(t *testing.T) {
 	c := NewWithOptions(Options{SysRoot: t.TempDir()})
 	if _, err := c.Discover(context.Background()); err == nil {
 		t.Fatal("an empty sysfs tree must report the vendor as absent")
+	}
+}
+
+// TestRediscoverKeepsPMUState pins the PMU lifecycle: re-discovery every 30 s
+// must not re-prime (and briefly lose) the busy counters, and a disappeared
+// device must release its perf fds instead of leaking them.
+func TestRediscoverKeepsPMUState(t *testing.T) {
+	const pdev = "0000:03:00.0"
+	sys := copyTree(t, fixtureSys)
+	dir := filepath.Join(sys, "bus", "event_source", "devices", pmuDirName(pdev))
+	put(t, filepath.Join(dir, "type"), "22\n")
+	put(t, filepath.Join(dir, "events", "engine-active-ticks"), "event=0x02\n")
+	put(t, filepath.Join(dir, "events", "engine-total-ticks"), "event=0x03\n")
+
+	seqs := map[int][]uint64{
+		100: {1000, 1500, 1600},
+		101: {10000, 11000, 12000},
+		102: {0, 0, 0}, 103: {0, 0, 0},
+	}
+	attrs, restore := mockPerf(t, seqs)
+	defer restore()
+	closes := 0
+	origClose := perf.close
+	perf.close = func(fd int) error { closes++; return origClose(fd) }
+	defer func() { perf.close = origClose }()
+
+	c := NewWithOptions(Options{SysRoot: sys})
+	ctx := context.Background()
+	if _, err := c.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Unix(1000, 0)
+	if _, err := c.SampleDevices(ctx, t0); err != nil { // prime
+		t.Fatal(err)
+	}
+	if d, _ := c.SampleDevices(ctx, t0.Add(time.Second)); !d[0].UtilizationPct.OK {
+		t.Fatalf("first interval util = %+v", d[0].UtilizationPct)
+	}
+	if len(*attrs) != 4 {
+		t.Fatalf("perf opens = %d, want 4", len(*attrs))
+	}
+	// Re-discover the same device: the open counters and their baseline are
+	// kept, so no new perf_event_open and the next interval is still valid.
+	if _, err := c.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := c.SampleDevices(ctx, t0.Add(2*time.Second))
+	if !got[0].UtilizationPct.OK || len(*attrs) != 4 {
+		t.Fatalf("after re-discovery util=%+v opens=%d", got[0].UtilizationPct, len(*attrs))
+	}
+	// Hot-unplug: the second card vanishes and the first keeps its counters.
+	put(t, filepath.Join(sys, "class", "drm", "card1", "device", "enable"), "0\n")
+	if _, err := c.Discover(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if closes != 4 {
+		t.Fatalf("removed device closed %d perf fds, want 4", closes)
+	}
+	if err := c.Close(); err != nil {
+		t.Fatal(err)
 	}
 }

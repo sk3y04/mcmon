@@ -14,9 +14,9 @@ import (
 // client as first-sight and per-process GPU% can never be computed.
 func TestSweepEveryKeepsBaselines(t *testing.T) {
 	sw := &fakeSweep{items: [][]FdinfoItem{
-		{{PID: 1, Rec: xeRec("0000:03:00.0", 1, 0, 1000)}},    // tick 1
-		{{PID: 1, Rec: xeRec("0000:03:00.0", 1, 500, 2000)}},  // tick 2
-		{{PID: 1, Rec: xeRec("0000:03:00.0", 1, 1000, 3000)}}, // tick 4 (after gap)
+		{{PID: 1, Rec: xeRec("0000:03:00.0", 0, 1000)}},    // tick 1
+		{{PID: 1, Rec: xeRec("0000:03:00.0", 500, 2000)}},  // tick 2
+		{{PID: 1, Rec: xeRec("0000:03:00.0", 1000, 3000)}}, // tick 4 (after gap)
 	}}
 	r := NewRegistry(sw, fakeXe{})
 	r.SetSweepEvery(2)

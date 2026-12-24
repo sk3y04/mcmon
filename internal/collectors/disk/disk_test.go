@@ -78,8 +78,8 @@ func find(t *testing.T, ds []models.DiskSnapshot, id string) models.DiskSnapshot
 func TestDiskRates(t *testing.T) {
 	sys := mkSys(t)
 	proc := t.TempDir()
-	put(t, filepath.Join(proc, "self/mountinfo"), fixture(t, "proc/self/mountinfo"))
-	stat := filepath.Join(sys, "block/nvme0n1/stat")
+	put(t, filepath.Join(proc, "self", "mountinfo"), fixture(t, "proc/self/mountinfo"))
+	stat := filepath.Join(sys, "block", "nvme0n1", "stat")
 	put(t, stat, fixture(t, "sys/block/nvme0n1/stat_t0"))
 
 	c := New(Options{ProcRoot: proc, SysRoot: sys})
@@ -129,12 +129,14 @@ func TestDiskRates(t *testing.T) {
 
 func TestCounterReset(t *testing.T) {
 	sys := mkSys(t)
-	stat := filepath.Join(sys, "block/nvme0n1/stat")
+	stat := filepath.Join(sys, "block", "nvme0n1", "stat")
 	put(t, stat, fixture(t, "sys/block/nvme0n1/stat_t1"))
 	c := New(Options{ProcRoot: t.TempDir(), SysRoot: sys})
 	ctx := context.Background()
 	t0 := time.Unix(1000, 0)
-	c.Collect(ctx, t0)
+	if _, err := c.Collect(ctx, t0); err != nil {
+		t.Fatal(err)
+	}
 	put(t, stat, []byte("0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n"))
 	ds, _ := c.Collect(ctx, t0.Add(time.Second))
 	d := find(t, ds, "nvme0n1")

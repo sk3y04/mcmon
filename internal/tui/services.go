@@ -5,10 +5,13 @@ import (
 	"sort"
 	"strings"
 
+	"charm.land/lipgloss/v2"
+
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
-// serviceState renders the icon-level state of a unit.
+const svcSortCols = 6
+
 func serviceState(s models.Service) string {
 	switch {
 	case s.Running:
@@ -22,8 +25,6 @@ func serviceState(s models.Service) string {
 	}
 }
 
-// serviceRows builds the Services table rows. Cached per (data generation,
-// view key).
 func (m *Model) serviceRows() []row {
 	key := rowsKey{filter: m.filter, sortCol: m.svc.sortCol, reverse: m.svc.reverse}
 	if m.svcRowsCache.rows != nil && m.svcRowsCache.gen == m.svcGen && m.svcRowsCache.key == key {
@@ -47,6 +48,23 @@ func (m *Model) buildServiceRows() []row {
 			return numLess(a.Usage.Or(models.UsageStats{}).CPUPct, b.Usage.Or(models.UsageStats{}).CPUPct, rev)
 		case 3:
 			return numLess(float64(a.Usage.Or(models.UsageStats{}).MemoryBytes), float64(b.Usage.Or(models.UsageStats{}).MemoryBytes), rev)
+		case 4:
+			sa, sb := serviceState(a), serviceState(b)
+			if sa == sb {
+				return a.Name < b.Name
+			}
+			if rev {
+				return sa > sb
+			}
+			return sa < sb
+		case 5:
+			if a.Enabled == b.Enabled {
+				return a.Name < b.Name
+			}
+			if rev {
+				return !a.Enabled && b.Enabled
+			}
+			return a.Enabled && !b.Enabled
 		default:
 			if rev {
 				return a.Name > b.Name
@@ -69,16 +87,20 @@ func (m *Model) buildServiceRows() []row {
 			enabled = "yes"
 		}
 		state := serviceState(s)
-		rows = append(rows, row{key: fmt.Sprintf("%d", s.ID), cells: []string{
-			Truncate(s.Name, 34),
-			state,
-			pid,
-			OptString(s.User),
-			enabled,
-			FormatPct(u.CPUPct),
-			FormatBytes(u.MemoryBytes),
-			Truncate(OptString(s.Description), 40),
-		}, styles: m.pal.svcStyles(state, s.Enabled, u.CPUPct)})
+		rows = append(rows, row{
+			key: fmt.Sprintf("%d", s.ID),
+			cells: []string{
+				s.Name,
+				state,
+				pid,
+				OptString(s.User),
+				enabled,
+				FormatPct(u.CPUPct),
+				FormatBytes(u.MemoryBytes),
+				OptString(s.Description),
+			},
+			styles: m.pal.svcStyles(state, s.Enabled, u.CPUPct),
+		})
 	}
 	return rows
 }
@@ -88,25 +110,48 @@ func (m Model) renderServices() string {
 		return m.pal.dim.Render("services domain disabled (--only)")
 	}
 	cols := []col{
-		{title: "Name", weight: 24},
-		{title: "State", weight: 10},
-		{title: "PID", weight: 6, right: true},
-		{title: "User", weight: 8},
-		{title: "Enabled", weight: 8},
-		{title: "CPU %", weight: 7, right: true},
-		{title: "Memory", weight: 9, right: true},
-		{title: "Description", weight: 18},
+		{title: "Name", weight: 24, sortID: 0},
+		{title: "State", weight: 10, sortID: 4},
+		{title: "PID", weight: 6, right: true, sortID: 1, numeric: true},
+		{title: "User", weight: 8, sortID: -1},
+		{title: "Enabled", weight: 8, sortID: 5},
+		{title: "CPU %", weight: 7, right: true, sortID: 2, numeric: true},
+		{title: "Memory", weight: 9, right: true, sortID: 3, numeric: true},
+		{title: "Description", weight: 18, sortID: -1},
 	}
-	height := m.height - 3
-	lines := m.renderTable(cols, m.serviceRows(), height)
+	running, failed := 0, 0
+	for _, s := range m.svcs {
+		if s.Running {
+			running++
+		} else if s.Failed {
+			failed++
+		}
+	}
+	rows := m.serviceRows()
+	summary := fmt.Sprintf("Services (%d · %d running", len(m.svcs), running)
+	if failed > 0 {
+		summary += fmt.Sprintf(" · %d failed", failed)
+	}
+	summary += ")"
+	if m.filter != "" {
+		summary = fmt.Sprintf("Services (%d/%d · %d running)", len(rows), len(m.svcs), running)
+	}
+	height := m.bodyHeight()
+	lines := m.renderTable(tableView{
+		cols:     cols,
+		rows:     rows,
+		height:   height,
+		sortCol:  m.svc.sortCol,
+		reverse:  m.svc.reverse,
+		meta:     summary,
+		emptyMsg: "no matching services",
+	})
 	if m.drawer != nil {
 		lines = m.appendDrawer(lines, height)
 	}
 	return stringList(lines)
 }
 
-// serviceMatches applies the filter to the unit name, its description and its
-// main PID.
 func (m Model) serviceMatches(s models.Service) bool {
 	if m.filter == "" || m.filtered(s.Name) || m.filtered(OptString(s.Description)) {
 		return true
@@ -114,10 +159,10 @@ func (m Model) serviceMatches(s models.Service) bool {
 	return s.PID.OK && m.filtered(fmt.Sprintf("%d", s.PID.V))
 }
 
-// appendDrawer adds the log drawer under the table, keeping the total height.
 func (m Model) appendDrawer(lines []string, height int) []string {
-	title := fmt.Sprintf("── %s logs (5) ─ %s", m.drawer.name, "esc closes")
-	drawer := []string{m.pal.heading.Render(fit(title, m.width))}
+	title := fmt.Sprintf("── %s logs (last 5) · enter/esc closes ", m.drawer.name)
+	pad := max(m.width-lipgloss.Width(title), 0)
+	drawer := []string{m.pal.heading.Render(fit(title+strings.Repeat("─", pad), m.width))}
 	if m.drawer.err != nil {
 		drawer = append(drawer, m.pal.dim.Render("  "+m.drawer.err.Error()))
 	} else if len(m.drawer.lines) == 0 {
@@ -135,10 +180,7 @@ func (m Model) appendDrawer(lines []string, height int) []string {
 		}
 		drawer = append(drawer, text)
 	}
-	keep := height - len(drawer)
-	if keep < 2 {
-		keep = 2
-	}
+	keep := max(height-len(drawer), 2)
 	if len(lines) > keep {
 		lines = lines[:keep]
 	}

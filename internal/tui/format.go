@@ -156,7 +156,8 @@ func DisplayName(p *models.Process) string {
 		}
 		return p.Name
 	}
-	base := filepath.Base(p.Exe)
+	exe := strings.TrimSuffix(p.Exe, " (deleted)")
+	base := filepath.Base(exe)
 	if strings.HasPrefix(base, "wine") {
 		src := p.Name
 		if len(p.Cmd) > 0 {

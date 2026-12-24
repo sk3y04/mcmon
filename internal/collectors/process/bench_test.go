@@ -15,10 +15,14 @@ func BenchmarkLiveCollect(b *testing.B) {
 	}
 	c := New(Options{})
 	ctx := context.Background()
-	c.Collect(ctx, time.Now()) // prime maps + previous counters
+	if _, err := c.Collect(ctx, time.Now()); err != nil { // prime maps + previous counters
+		b.Fatal(err)
+	}
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		c.Collect(ctx, time.Now().Add(time.Duration(i)*time.Second))
+		if _, err := c.Collect(ctx, time.Now().Add(time.Duration(i)*time.Second)); err != nil {
+			b.Fatal(err)
+		}
 	}
 }
 func osStat(p string) (any, error) { return os.Stat(p) }

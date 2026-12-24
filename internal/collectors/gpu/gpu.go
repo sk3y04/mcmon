@@ -16,11 +16,11 @@ import (
 // "vendor not available", NOT as a failure.
 var ErrVendorAbsent = errors.New("gpu vendor absent")
 
-// GPUCollector is implemented once per vendor: nvidia, amd, intel.
-// Implementations own their file descriptors / library handles.
+// Collector is implemented once per vendor: nvidia, amd, intel.
+// Implementations own their file descriptors and library handles.
 // All methods MUST honour ctx cancellation and MUST NOT panic when a sysfs file
 // is missing: absent data is models.None().
-type GPUCollector interface {
+type Collector interface {
 	// Vendor identifies the implementation.
 	Vendor() models.Vendor
 	// Discover enumerates devices owned by this vendor. Called once at start and

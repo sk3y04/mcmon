@@ -18,7 +18,7 @@ type slowCollector struct {
 
 func (s *slowCollector) Name() string { return "slow" }
 
-func (s *slowCollector) Collect(ctx context.Context, now time.Time) (int, error) {
+func (s *slowCollector) Collect(_ context.Context, _ time.Time) (int, error) {
 	s.inflight.Add(1)
 	defer s.inflight.Add(-1)
 	s.started.Add(1)

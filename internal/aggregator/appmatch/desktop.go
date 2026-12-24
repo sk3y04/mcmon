@@ -13,79 +13,121 @@ type DesktopApp struct {
 	Command string // canonical Exec path, "" when exec=none
 	Exec    Exec
 	Icon    string
+	WMClass string // StartupWMClass, if present
+	TryExec string // canonical TryExec path, if present
 }
 
 // DataDirs returns the application directories in priority order:
 // $XDG_DATA_HOME (default $HOME/.local/share) followed by $XDG_DATA_DIRS
-// (default exactly /usr/share).
+// (default /usr/share), deduplicated while preserving order.
 func DataDirs(home, dataHome, dataDirs string) []string {
 	var out []string
-	if dataHome != "" {
-		out = append(out, dataHome)
-	} else if home != "" {
-		out = append(out, filepath.Join(home, ".local/share"))
-	} else {
-		out = append(out, "/")
+	seen := map[string]bool{}
+	add := func(d string) {
+		if d == "" || seen[d] {
+			return
+		}
+		seen[d] = true
+		out = append(out, d)
+	}
+	switch {
+	case dataHome != "":
+		add(dataHome)
+	case home != "":
+		add(filepath.Join(home, ".local", "share"))
+	default:
+		add("/")
 	}
 	if dataDirs == "" {
-		out = append(out, "/usr/share")
-	} else {
-		for _, d := range strings.Split(dataDirs, ":") {
-			if d != "" {
-				out = append(out, d)
-			}
-		}
+		add("/usr/share")
+		return out
+	}
+	for d := range strings.SplitSeq(dataDirs, ":") {
+		add(d)
 	}
 	return out
 }
 
-// LoadDesktopApps scans <dir>/applications/*.desktop for every dir in order.
-// The first occurrence of an app id wins (user dir shadows system dirs).
+// LoadDesktopApps scans <dir>/applications for .desktop files in every dir in
+// order. The first occurrence of an app id wins (user dir shadows system dirs).
 func LoadDesktopApps(dirs []string, pathEnv string) []DesktopApp {
+	apps, _ := loadDesktopEntries(dirs, pathEnv)
+	return apps
+}
+
+func loadDesktopEntries(dirs []string, pathEnv string) (apps []DesktopApp, hidden map[string]bool) {
 	seen := map[string]bool{}
-	var out []DesktopApp
+	hidden = map[string]bool{}
 	for _, dir := range dirs {
 		appsDir := filepath.Join(dir, "applications")
-		ents, err := os.ReadDir(appsDir)
-		if err != nil {
-			continue
-		}
-		for _, e := range ents {
-			if e.IsDir() || !strings.HasSuffix(e.Name(), ".desktop") {
-				continue
-			}
-			id := strings.TrimSuffix(e.Name(), ".desktop")
+		walkDesktopFiles(appsDir, "", func(rel, path string) {
+			id := strings.ReplaceAll(strings.TrimSuffix(rel, ".desktop"), string(filepath.Separator), "-")
 			if seen[id] {
-				continue
+				return
 			}
 			seen[id] = true
 			if appIgnoreList[id] {
-				continue
+				hidden[id] = true
+				hidden[strings.ToLower(id)] = true
+				return
 			}
-			b, err := os.ReadFile(filepath.Join(appsDir, e.Name()))
+			b, err := os.ReadFile(path)
 			if err != nil {
-				continue
+				return
 			}
-			app, ok := parseDesktopEntry(id, b, pathEnv)
-			if !ok {
-				continue
+			app, status := parseDesktopEntry(id, b, pathEnv)
+			if status == entryHidden {
+				hidden[id] = true
+				hidden[strings.ToLower(id)] = true
+				return
 			}
-			out = append(out, app)
-		}
+			if status != entryOK {
+				return
+			}
+			apps = append(apps, app)
+		})
 	}
-	sortApps(out)
-	return out
+	sortApps(apps)
+	return apps, hidden
 }
 
-// parseDesktopEntry implements the exact-prefix parsing rules: the group starts
-// at the line equal to "[Desktop Entry]" and ends at the next line starting
-// with "["; keys are matched by exact prefix, the last occurrence wins, and CRLF
-// files therefore never match.
-func parseDesktopEntry(id string, b []byte, pathEnv string) (DesktopApp, bool) {
+func walkDesktopFiles(dir, relPrefix string, visit func(rel, path string)) {
+	ents, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range ents {
+		name := e.Name()
+		full := filepath.Join(dir, name)
+		rel := name
+		if relPrefix != "" {
+			rel = filepath.Join(relPrefix, name)
+		}
+		if e.IsDir() {
+			walkDesktopFiles(full, rel, visit)
+			continue
+		}
+		if strings.HasSuffix(name, ".desktop") {
+			visit(rel, full)
+		}
+	}
+}
+
+type entryStatus int
+
+const (
+	entryInvalid entryStatus = iota
+	entryHidden
+	entryOK
+)
+
+// parseDesktopEntry parses the [Desktop Entry] group using exact-prefix key
+// matching (last occurrence wins; CRLF headers intentionally fail to match).
+func parseDesktopEntry(id string, b []byte, pathEnv string) (DesktopApp, entryStatus) {
 	inGroup := false
-	var name, execLine, icon, typ string
+	var name, execLine, icon, typ, wmClass, tryExec string
 	var noDisplay, hidden bool
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if !inGroup {
 			if line == "[Desktop Entry]" {
 				inGroup = true
@@ -108,14 +150,35 @@ func parseDesktopEntry(id string, b []byte, pathEnv string) (DesktopApp, bool) {
 			execLine = line[len("Exec="):]
 		case strings.HasPrefix(line, "Icon="):
 			icon = strings.TrimSpace(line[len("Icon="):])
+		case strings.HasPrefix(line, "StartupWMClass="):
+			wmClass = strings.TrimSpace(line[len("StartupWMClass="):])
+		case strings.HasPrefix(line, "TryExec="):
+			tryExec = strings.TrimSpace(line[len("TryExec="):])
 		}
 	}
-	if !inGroup || noDisplay || hidden || typ != "Application" {
-		return DesktopApp{}, false
+	if !inGroup {
+		return DesktopApp{}, entryInvalid
 	}
-	if name == "" || execLine == "" {
-		return DesktopApp{}, false
+	if noDisplay || hidden {
+		return DesktopApp{}, entryHidden
+	}
+	if typ != "Application" || name == "" || execLine == "" {
+		return DesktopApp{}, entryInvalid
 	}
 	ex := ResolveExec(execLine, pathEnv)
-	return DesktopApp{ID: id, Name: name, Command: ex.Path, Exec: ex, Icon: icon}, true
+	var resolvedTry string
+	if tryExec != "" {
+		if p, ok := resolveToken(tryExec, defaultPath(pathEnv)); ok {
+			resolvedTry = p
+		}
+	}
+	return DesktopApp{
+		ID:      id,
+		Name:    name,
+		Command: ex.Path,
+		Exec:    ex,
+		Icon:    icon,
+		WMClass: wmClass,
+		TryExec: resolvedTry,
+	}, entryOK
 }

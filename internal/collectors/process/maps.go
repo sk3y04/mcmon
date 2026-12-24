@@ -64,7 +64,7 @@ type mapsCache struct {
 func (c *Collector) refreshMaps(ctx context.Context, now time.Time, pids []uint32) {
 	if c.share.maps == nil {
 		c.share = mapsCache{maps: map[uint32][]mapping{}, share: map[uint32]float64{}}
-		for i := 0; i < mapsShards; i++ {
+		for i := range mapsShards {
 			c.scanShard(ctx, pids, i)
 		}
 		c.recomputeShares(pids)
@@ -131,10 +131,7 @@ func (c *Collector) recomputeShares(pids []uint32) {
 		}
 		var total, denom float64
 		for _, m := range maps {
-			n := pathPIDs[m.path]
-			if n < 1 {
-				n = 1
-			}
+			n := max(pathPIDs[m.path], 1)
 			total += float64(m.size)
 			denom += float64(m.size) / float64(n)
 		}
@@ -155,7 +152,7 @@ func (c *Collector) recomputeShares(pids []uint32) {
 func scanShares(ctx context.Context, procRoot string, pids []uint32) map[uint32]float64 {
 	c := &Collector{procRoot: procRoot}
 	c.share = mapsCache{maps: map[uint32][]mapping{}, share: map[uint32]float64{}}
-	for i := 0; i < mapsShards; i++ {
+	for i := range mapsShards {
 		c.scanShard(ctx, pids, i)
 	}
 	c.recomputeShares(pids)

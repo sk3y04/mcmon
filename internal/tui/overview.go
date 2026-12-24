@@ -96,7 +96,7 @@ func (m Model) overviewRows(n int) [][]int {
 	}
 	if m.stackedLayout() {
 		rows := make([][]int, 0, n)
-		for i := 0; i < n; i++ {
+		for i := range n {
 			rows = append(rows, []int{i})
 		}
 		return rows
@@ -127,14 +127,19 @@ func (m Model) overviewWidths(row []int) []int {
 	return widths
 }
 
-// overviewHeight is the body height the cards are laid out in: the terminal
-// minus the one-line header and footer.
 func (m Model) overviewHeight() int {
-	h := m.height - 2
-	if h < 3 {
-		h = 3
+	return max(m.bodyHeight(), 3)
+}
+
+func (m Model) overviewScrollInfo() string {
+	lines, _ := m.overviewFrame()
+	h := m.overviewHeight()
+	if len(lines) <= h {
+		return ""
 	}
-	return h
+	scroll := min(max(m.ovScroll, 0), len(lines)-h)
+	end := min(scroll+h, len(lines))
+	return fmt.Sprintf("lines %d–%d/%d", scroll+1, end, len(lines))
 }
 
 // overviewFrame draws every card and returns the full frame plus the
@@ -152,14 +157,15 @@ func (m Model) overviewHeight() int {
 // The finished frame is cached per (data generation, size, focus): a wheel
 // event or a reveal only scrolls the cached lines instead of rebuilding every
 // card (each of which ranks the whole process table).
-func (m *Model) overviewFrame() ([]string, [][2]int) {
+func (m *Model) overviewFrame() (lines []string, bounds [][2]int) {
 	height := m.overviewHeight()
 	if m.ovFrameLines != nil && m.ovFrameGen == m.dataGen &&
 		m.ovFrameW == m.width && m.ovFrameH == height && m.ovFrameFocus == m.ovFocus {
 		return m.ovFrameLines, m.ovFrameBounds
 	}
 	const minBudget = 6
-	lines, bounds, rowH := m.buildOverviewFrame(minBudget, nil)
+	var rowH []int
+	lines, bounds, rowH = m.buildOverviewFrame(minBudget, nil)
 	if len(lines) <= height {
 		chosen := minBudget
 		lo, hi := minBudget, height
@@ -197,13 +203,12 @@ func (m *Model) overviewFrame() ([]string, [][2]int) {
 // buildOverviewFrame lays the cards out with a per-row content budget and an
 // optional minimum content height per row (the stretch pass), returning the
 // frame, each card's line range and each row's content height.
-func (m Model) buildOverviewFrame(budget int, minRow []int) ([]string, [][2]int, []int) {
+func (m Model) buildOverviewFrame(budget int, minRow []int) (out []string, bounds [][2]int, rowHeights []int) {
 	cards := m.overviewCards()
-	bounds := make([][2]int, len(cards))
+	bounds = make([][2]int, len(cards))
 	rows := m.overviewRows(len(cards))
-	rowHeights := make([]int, len(rows))
+	rowHeights = make([]int, len(rows))
 
-	var out []string
 	for ri, row := range rows {
 		widths := m.overviewWidths(row)
 		contents := make([][]string, len(row))
@@ -247,16 +252,13 @@ func (m Model) renderOverview() string {
 	lines, _ := m.overviewFrame()
 	h := m.overviewHeight()
 	scroll := m.ovScroll
-	if max := len(lines) - h; scroll > max {
-		scroll = max
+	if maxScroll := len(lines) - h; scroll > maxScroll {
+		scroll = maxScroll
 	}
 	if scroll < 0 {
 		scroll = 0
 	}
-	end := scroll + h
-	if end > len(lines) {
-		end = len(lines)
-	}
+	end := min(scroll+h, len(lines))
 	return clampLines(lines[scroll:end], m.width, h)
 }
 
@@ -264,17 +266,8 @@ func (m Model) renderOverview() string {
 // the frame. It does not move the card focus.
 func (m *Model) scrollOverview(delta int) {
 	lines, _ := m.overviewFrame()
-	max := len(lines) - m.overviewHeight()
-	if max < 0 {
-		max = 0
-	}
-	m.ovScroll += delta
-	if m.ovScroll > max {
-		m.ovScroll = max
-	}
-	if m.ovScroll < 0 {
-		m.ovScroll = 0
-	}
+	maxScroll := max(len(lines)-m.overviewHeight(), 0)
+	m.ovScroll = min(max(m.ovScroll+delta, 0), maxScroll)
 }
 
 // revealOverviewFocus scrolls the viewport the minimum amount that puts the
@@ -293,16 +286,8 @@ func (m *Model) revealOverviewFocus() {
 	if b[1] > m.ovScroll+h {
 		m.ovScroll = b[1] - h
 	}
-	max := len(lines) - h
-	if max < 0 {
-		max = 0
-	}
-	if m.ovScroll > max {
-		m.ovScroll = max
-	}
-	if m.ovScroll < 0 {
-		m.ovScroll = 0
-	}
+	maxScroll := max(len(lines)-h, 0)
+	m.ovScroll = min(max(m.ovScroll, 0), maxScroll)
 }
 
 // overviewMove walks the card grid by whole rows (dRow) and columns (dCol).
@@ -321,17 +306,11 @@ func (m *Model) overviewMove(dRow, dCol int) {
 			}
 		}
 	}
-	nr := r + dRow
-	if nr < 0 {
-		nr = 0
-	}
+	nr := max(r+dRow, 0)
 	if nr >= len(rows) {
 		nr = len(rows) - 1
 	}
-	nc := c + dCol
-	if nc < 0 {
-		nc = 0
-	}
+	nc := max(c+dCol, 0)
 	if nc >= len(rows[nr]) {
 		nc = len(rows[nr]) - 1
 	}
@@ -365,10 +344,7 @@ func (m Model) ovLine(label, value string) string {
 
 // ovValueWidth is the cell budget left beside the label column and its space.
 func ovValueWidth(width int) int {
-	w := width - ovLabelW - 1
-	if w < 4 {
-		w = 4
-	}
+	w := max(width-ovLabelW-1, 4)
 	return w
 }
 
@@ -393,10 +369,7 @@ func (m Model) meter(pct float64, width int) string {
 	if pct > 100 {
 		pct = 100
 	}
-	fill := int(pct/100*float64(width) + 0.5)
-	if fill > width {
-		fill = width
-	}
+	fill := min(int(pct/100*float64(width)+0.5), width)
 	return m.pal.loadStyle(pct).Render(strings.Repeat("█", fill)) +
 		m.pal.dim.Render(strings.Repeat("░", width-fill))
 }
@@ -463,17 +436,8 @@ func (m Model) ovProcSection(procs []ovProc, width, room int) []string {
 	if len(procs) == 0 || room < 2 {
 		return nil
 	}
-	rows := room - 1
-	if rows > len(procs) {
-		rows = len(procs)
-	}
-	if rows > 12 {
-		rows = 12
-	}
-	nameW := width - 20
-	if nameW < 4 {
-		nameW = 4
-	}
+	rows := min(room-1, len(procs), 12)
+	nameW := max(width-20, 4)
 	out := []string{m.pal.heading.Render("top processes")}
 	for _, p := range procs[:rows] {
 		out = append(out, fmt.Sprintf("%7d  %s  %s",
@@ -645,10 +609,7 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 	if room < total+2 {
 		separator = 0 // drop the blank line before giving up rows
 	}
-	rows := room - separator - 1
-	if rows > total {
-		rows = total
-	}
+	rows := min(room-separator-1, total)
 	if rows < 1 {
 		return nil
 	}
@@ -679,7 +640,7 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 		out = append(out, "")
 	}
 	out = append(out, m.pal.heading.Render(heading))
-	for row := 0; row < rows; row++ {
+	for row := range rows {
 		var parts []string
 		for col := 0; col < cols; col++ {
 			parts = append(parts, cell(row*cols+col))
@@ -694,7 +655,7 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 // reading is repeated on every row and labelled, which is what monitors do on
 // platforms that only expose a package sensor (AMD k10temp). A nil slice means
 // no temperature is available at all.
-func (m Model) coreTemps(c models.CPUSnapshot) ([]models.Opt[float64], string) {
+func (m Model) coreTemps(c models.CPUSnapshot) (temps []models.Opt[float64], note string) {
 	if len(c.PerThreadTempC) == len(c.PerThreadPct) && len(c.PerThreadTempC) > 0 {
 		return c.PerThreadTempC, ""
 	}
@@ -736,10 +697,7 @@ func (m Model) overviewMem(width, maxLines int) []string {
 	const memProcsMin = 6
 	procs := m.memProcs()
 	room := ovRoom(maxLines, len(lines))
-	want := memProcsMin
-	if len(procs) < want {
-		want = len(procs)
-	}
+	want := min(len(procs), memProcsMin)
 	procRoom := 0
 	if want > 0 {
 		procRoom = want + 1 // heading
@@ -747,10 +705,7 @@ func (m Model) overviewMem(width, maxLines int) []string {
 	if procRoom > room {
 		procRoom = room
 	}
-	extrasRoom := room - procRoom
-	if extrasRoom < 0 {
-		extrasRoom = 0
-	}
+	extrasRoom := max(room-procRoom, 0)
 	for i, e := range m.memExtras(s, width) {
 		if i >= extrasRoom {
 			break
@@ -814,11 +769,13 @@ func (m Model) overviewGPU(id string, width, maxLines int) []string {
 			vram := pctOf(d.VRAMUsed.V, d.VRAMTotal.V)
 			value := FormatBytes(d.VRAMUsed.V) + " / " + FormatBytes(d.VRAMTotal.V) + "  " +
 				m.pal.pctStyle(vram).Render(FormatPct(vram)+" %")
-			lines = append(lines, m.ovLine("vram", truncateWidth(value, valueW)))
-			lines = append(lines, m.meter(vram, width))
+			lines = append(lines,
+				m.ovLine("vram", truncateWidth(value, valueW)),
+				m.meter(vram, width),
+			)
 		}
 		if stats := m.gpuStats(d); stats != "" {
-			lines = append(lines, " "+truncateWidth(stats, width-1))
+			lines = append(lines, m.ovLine("sensors", truncateWidth(stats, valueW)))
 		}
 		for _, e := range m.gpuExtras(g, width) {
 			if ovRoom(maxLines, len(lines)) <= 0 {

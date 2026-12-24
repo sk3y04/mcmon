@@ -21,7 +21,9 @@ BUILD_TAGS := -tags nvml
 BUILD_ENV := CGO_CFLAGS=-Wno-deprecated-declarations
 endif
 
-.PHONY: build test vet fmt gate clean budget cap
+GOLANGCI_LINT ?= golangci-lint
+
+.PHONY: build test vet lint fmt check gate clean budget cap
 
 build:
 	$(BUILD_ENV) $(GO) build $(BUILD_TAGS) -trimpath -ldflags "$(LDFLAGS)" -o $(BIN) ./cmd/mcmon
@@ -35,10 +37,13 @@ cap: build
 	@getcap $(BIN)
 
 fmt:
-	gofmt -l .
+	$(GOLANGCI_LINT) fmt ./...
 
 vet:
 	$(GO) vet ./...
+
+lint:
+	$(GOLANGCI_LINT) run ./...
 
 test:
 	$(GO) test -race ./...
@@ -48,11 +53,14 @@ test:
 budget: build
 	./scripts/cpu-budget.sh
 
-gate:
+check:
 	@set -e; \
-	  out=$$(gofmt -l .); if [ -n "$$out" ]; then echo "gofmt:"; echo "$$out"; exit 1; fi; \
-	  echo "gofmt: clean"; \
+	  out=$$(gofmt -s -l cmd internal); if [ -n "$$out" ]; then echo "gofmt -s:"; echo "$$out"; exit 1; fi; \
+	  echo "gofmt -s: clean"; \
+	  fmt_diff=$$($(GOLANGCI_LINT) fmt -d ./...); if [ -n "$$fmt_diff" ]; then echo "goimports/gofmt:"; echo "$$fmt_diff"; exit 1; fi; \
+	  echo "goimports: clean"; \
 	  $(GO) vet ./... && echo "vet: clean"; \
+	  $(GOLANGCI_LINT) run ./... && echo "golangci-lint: clean"; \
 	  $(GO) build ./... && echo "build: ok"; \
 	  CGO_ENABLED=0 $(GO) build ./... && echo "build CGO_ENABLED=0: ok"; \
 	  $(GO) test -race ./... && echo "test -race: ok"; \
@@ -64,6 +72,8 @@ gate:
 	      rm -f $$tmp; echo "nvml tagged build: FAILED to start"; exit 1; \
 	    fi; \
 	  fi
+
+gate: check
 
 clean:
 	rm -f $(BIN)

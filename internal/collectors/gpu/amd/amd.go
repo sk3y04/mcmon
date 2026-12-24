@@ -5,13 +5,14 @@ package amd
 import (
 	"context"
 	"fmt"
-	"github.com/sk3y04/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 
 	"github.com/sk3y04/mcmon/internal/collectors/gpu"
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
@@ -25,15 +26,14 @@ type Options struct {
 }
 
 type device struct {
-	st      models.GPUStatic
-	devDir  string
-	card    string
-	hwmon   string
-	hasHwm  bool
-	pptFile string
+	st     models.GPUStatic
+	devDir string
+	card   string
+	hwmon  string
+	hasHwm bool
 }
 
-// Collector implements gpu.GPUCollector and gpu.DRMBackend for amdgpu.
+// Collector implements gpu.Collector and gpu.DRMBackend for amdgpu.
 type Collector struct {
 	sysRoot  string
 	devs     []device
@@ -55,15 +55,16 @@ func NewWithOptions(o Options) *Collector {
 	return &Collector{sysRoot: sys, byPDev: map[string]bool{}, bindings: map[string][]string{}, warned: map[string]bool{}}
 }
 
+// Vendor implements gpu.Collector.
 func (*Collector) Vendor() models.Vendor { return models.VendorAMD }
 
 // Drivers implements gpu.DRMBackend.
 func (*Collector) Drivers() []string { return []string{"amdgpu"} }
 
 // DeviceByPDev implements gpu.DRMBackend.
-func (c *Collector) DeviceByPDev(pdev string) (string, bool, bool) {
+func (c *Collector) DeviceByPDev(pdev string) (id string, integrated, ok bool) {
 	pdev = strings.ToLower(pdev)
-	integrated, ok := c.byPDev[pdev]
+	integrated, ok = c.byPDev[pdev]
 	return pdev, integrated, ok
 }
 
@@ -139,7 +140,7 @@ func isIntegrated(devDir string) bool {
 		return true
 	}
 	if v, ok := fsutil.ReadUint(filepath.Join(devDir, "boot_vga")); ok && v == 1 {
-		if b, err := os.ReadFile(filepath.Join(devDir, "pp_dpm_mclk")); err != nil || len(strings.TrimSpace(string(b))) == 0 {
+		if b, err := os.ReadFile(filepath.Join(devDir, "pp_dpm_mclk")); err != nil || strings.TrimSpace(string(b)) == "" {
 			return true
 		}
 	}
@@ -164,12 +165,12 @@ func (c *Collector) probeBindings(devDir, hwmon string, hasHw bool) []string {
 	return out
 }
 
-// SampleDevices implements gpu.GPUCollector.
+// SampleDevices implements gpu.Collector.
 func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.GPUDynamic, error) {
 	out := make([]models.GPUDynamic, 0, len(c.devs))
 	for _, d := range c.devs {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
 		dyn := models.GPUDynamic{ID: d.st.ID, At: now}
 		if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "gpu_busy_percent")); ok {
@@ -239,7 +240,7 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 	return out, nil
 }
 
-// Close implements gpu.GPUCollector.
+// Close implements gpu.Collector.
 func (*Collector) Close() error { return nil }
 
 func readPower(hwmon, name string) models.Opt[float64] {
@@ -253,11 +254,11 @@ func readPower(hwmon, name string) models.Opt[float64] {
 func readFan(hwmon string) (pct, rpm models.Opt[float64]) {
 	if en, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1_enable")); ok && en > 0 {
 		if v, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1")); ok {
-			max := uint64(255)
+			pwmMax := uint64(255)
 			if m, ok := fsutil.ReadUint(filepath.Join(hwmon, "pwm1_max")); ok && m > 0 {
-				max = m
+				pwmMax = m
 			}
-			pct = models.Some(float64(v) / float64(max) * 100)
+			pct = models.Some(float64(v) / float64(pwmMax) * 100)
 		}
 	}
 	if v, ok := fsutil.ReadUint(filepath.Join(hwmon, "fan1_input")); ok {
@@ -273,12 +274,12 @@ func readFan(hwmon string) (pct, rpm models.Opt[float64]) {
 
 // parseDPM reads a DPM table such as "0: 500Mhz\n1: 1500Mhz\n2: 2500Mhz *" and
 // returns the active frequency (line marked with '*') and the highest level.
-func parseDPM(path string) (active, max int, ok bool) {
+func parseDPM(path string) (active, maxMHz int, ok bool) {
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return 0, 0, false
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
@@ -295,18 +296,18 @@ func parseDPM(path string) (active, max int, ok bool) {
 		if err != nil {
 			continue
 		}
-		if v > max {
-			max = v
+		if v > maxMHz {
+			maxMHz = v
 		}
 		if starred {
 			active = v
 			ok = true
 		}
 	}
-	if !ok && max > 0 {
-		active, ok = max, true
+	if !ok && maxMHz > 0 {
+		active, ok = maxMHz, true
 	}
-	return active, max, ok && max > 0
+	return active, maxMHz, ok && maxMHz > 0
 }
 
 // readPCIeBW decodes "rx_packets tx_packets max_payload" into KiB/s.
@@ -332,6 +333,6 @@ func readPCIeBW(path string) ([2]float64, bool) {
 }
 
 var (
-	_ gpu.GPUCollector = (*Collector)(nil)
-	_ gpu.DRMBackend   = (*Collector)(nil)
+	_ gpu.Collector  = (*Collector)(nil)
+	_ gpu.DRMBackend = (*Collector)(nil)
 )

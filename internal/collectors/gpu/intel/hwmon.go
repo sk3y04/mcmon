@@ -1,10 +1,11 @@
 package intel
 
 import (
-	"github.com/sk3y04/mcmon/internal/fsutil"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
 	"github.com/sk3y04/mcmon/internal/models"

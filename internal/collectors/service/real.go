@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -226,7 +227,7 @@ func (b *dbusBackend) UnitProps(objectPath string) (unitProps, error) {
 
 func (b *dbusBackend) Call(ctx context.Context, a Action, name string) error {
 	var call *dbus.Call
-	flag := dbus.Flags(dbus.FlagAllowInteractiveAuthorization)
+	flag := dbus.FlagAllowInteractiveAuthorization
 	switch a {
 	case ActionStart:
 		call = b.obj.CallWithContext(ctx, managerIface+".StartUnit", flag, name, "fail")
@@ -244,10 +245,7 @@ func (b *dbusBackend) Call(ctx context.Context, a Action, name string) error {
 	if call.Err == nil {
 		return nil
 	}
-	var de dbus.Error
-	if err, ok := call.Err.(dbus.Error); ok {
-		de = err
-	}
+	de, _ := errors.AsType[dbus.Error](call.Err)
 	// Only actual authorization failures map to ErrPermission. Other
 	// systemd errors (unit not found, transaction conflicts, ...) must
 	// surface verbatim instead of blaming polkit.

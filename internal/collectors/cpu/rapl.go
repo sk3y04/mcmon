@@ -1,11 +1,11 @@
 package cpu
 
 import (
-	"github.com/sk3y04/mcmon/internal/fsutil"
 	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -27,7 +27,7 @@ type raplState struct {
 
 func readRapl(sysRoot string) map[string]raplEntry {
 	out := map[string]raplEntry{}
-	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class/powercap/*"))
+	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class", "powercap", "*"))
 	for _, d := range dirs {
 		name := readString(filepath.Join(d, "name"))
 		if !name.OK || len(name.V) < 7 || name.V[:7] != "package" {
@@ -47,7 +47,7 @@ func readRapl(sysRoot string) map[string]raplEntry {
 // package domain, i.e. whether a null power_w is due to permissions rather
 // than to the absence of RAPL.
 func hasPackagePowercap(sysRoot string) bool {
-	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class/powercap/*/name"))
+	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class", "powercap", "*", "name"))
 	for _, d := range dirs {
 		if n := readString(d); n.OK && strings.HasPrefix(n.V, "package") {
 			return true
@@ -70,7 +70,7 @@ func (r *raplState) power(sysRoot string, now time.Time) models.Opt[float64] {
 		return models.None[float64]()
 	}
 	var delta uint64
-	var any bool
+	var found bool
 	for k, c := range cur {
 		p, ok := prev[k]
 		if !ok || !p.ok {
@@ -84,9 +84,9 @@ func (r *raplState) power(sysRoot string, now time.Time) models.Opt[float64] {
 		default:
 			continue // counter reset without a usable range: drop this entry
 		}
-		any = true
+		found = true
 	}
-	if !any {
+	if !found {
 		return models.None[float64]()
 	}
 	return models.Some(float64(delta) / (elapsed * 1e6))

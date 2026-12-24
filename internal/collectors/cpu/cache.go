@@ -21,9 +21,9 @@ type cacheSizes struct {
 // totals across nodes so a cache shared by every node is not counted N times.
 // Without node directories the same code runs over devices/system/cpu.
 func readCaches(sysRoot string) cacheSizes {
-	roots, _ := filepath.Glob(filepath.Join(sysRoot, "devices/system/node/node*"))
+	roots, _ := filepath.Glob(filepath.Join(sysRoot, "devices", "system", "node", "node*"))
 	if len(roots) == 0 {
-		roots = []string{filepath.Join(sysRoot, "devices/system/cpu")}
+		roots = []string{filepath.Join(sysRoot, "devices", "system", "cpu")}
 	}
 	sums := make([][5]uint64, 0, len(roots))
 	for _, root := range roots {
@@ -31,7 +31,7 @@ func readCaches(sysRoot string) cacheSizes {
 		seen := map[string]bool{}
 		cpus, _ := filepath.Glob(filepath.Join(root, "cpu*"))
 		for _, cpuDir := range cpus {
-			idxs, _ := filepath.Glob(filepath.Join(cpuDir, "cache/index*"))
+			idxs, _ := filepath.Glob(filepath.Join(cpuDir, "cache", "index*"))
 			for _, idx := range idxs {
 				level, okL := fsutil.ReadUint(filepath.Join(idx, "level"))
 				if !okL || level < 1 || level > 4 {
@@ -110,7 +110,7 @@ func readCacheSize(path string) (uint64, bool) {
 
 // readSockets counts distinct physical_package_id values.
 func readSockets(sysRoot string) int {
-	cpus, _ := filepath.Glob(filepath.Join(sysRoot, "devices/system/cpu/cpu[0-9]*/topology/physical_package_id"))
+	cpus, _ := filepath.Glob(filepath.Join(sysRoot, "devices", "system", "cpu", "cpu[0-9]*", "topology", "physical_package_id"))
 	seen := map[string]bool{}
 	for _, p := range cpus {
 		if s := readString(p); s.OK {
@@ -125,8 +125,8 @@ func readSockets(sysRoot string) int {
 // coretemp publishes "Core N" channels that map to logical CPUs through
 // topology/core_id; k10temp/zenpower only report Tctl/Tdie and per-CCD values,
 // which are not per-core, so those platforms get no per-core slice.
-func readTemps(sysRoot string, logical int) (models.Opt[float64], []models.Opt[float64]) {
-	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class/hwmon/hwmon*"))
+func readTemps(sysRoot string, logical int) (pkg models.Opt[float64], perCore []models.Opt[float64]) {
+	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class", "hwmon", "hwmon*"))
 	for _, d := range dirs {
 		name := readString(filepath.Join(d, "name"))
 		if !name.OK {
@@ -184,9 +184,9 @@ func perCoreTemps(sysRoot string, cores map[int]float64, logical int) []models.O
 	}
 	out := make([]models.Opt[float64], logical)
 	found := false
-	for i := 0; i < logical; i++ {
+	for i := range logical {
 		dir := fmt.Sprintf("cpu%d", i)
-		if v, ok := fsutil.ReadUint(filepath.Join(sysRoot, "devices/system/cpu", dir, "topology/core_id")); ok {
+		if v, ok := fsutil.ReadUint(filepath.Join(sysRoot, "devices", "system", "cpu", dir, "topology", "core_id")); ok {
 			if t, ok := cores[int(v)]; ok {
 				out[i] = models.Some(t)
 				found = true

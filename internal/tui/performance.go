@@ -2,6 +2,7 @@ package tui
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/sk3y04/mcmon/internal/models"
@@ -280,12 +281,12 @@ func (m Model) toggleZFS() Model {
 	}
 	if !found {
 		memberOf := m.zfsMemberOf()
-		if strings.HasPrefix(key, "disk:") {
-			if pool, ok := memberOf[strings.TrimPrefix(key, "disk:")]; ok {
+		if after, ok := strings.CutPrefix(key, "disk:"); ok {
+			if pool, ok := memberOf[after]; ok {
 				target = "zfs:" + pool
 			}
-		} else if strings.HasPrefix(key, "zfs:") {
-			name := strings.TrimPrefix(key, "zfs:")
+		} else if after, ok := strings.CutPrefix(key, "zfs:"); ok {
+			name := after
 			for _, d := range m.disks {
 				if memberOf[d.ID] == name {
 					target = "disk:" + d.ID
@@ -336,13 +337,7 @@ func (m Model) perfRows() []perfRow {
 	virt := m.virtualNets()
 	showSummary := len(virt) > 0
 	if m.filter != "" {
-		showSummary = false
-		for _, i := range virt {
-			if m.devVisibleNet(i) {
-				showSummary = true
-				break
-			}
-		}
+		showSummary = slices.ContainsFunc(virt, m.devVisibleNet)
 	}
 	var rate float64
 	for _, i := range virt {
@@ -460,10 +455,7 @@ func (m Model) renderPerformance() string {
 	if m.overview {
 		return m.renderOverview()
 	}
-	totalH := m.height - 2
-	if totalH < 6 {
-		totalH = 6
-	}
+	totalH := max(m.bodyHeight(), 6)
 	if m.stackedLayout() {
 		innerW := m.width - 2
 		// One stable inspector height for every resource, so switching devices
@@ -498,13 +490,7 @@ func (m Model) renderPerformance() string {
 
 	// The device list needs room for "GPU <n>  <name>  <driver>  <pci>" plus a
 	// 30-cell sparkline; two thirds of a wide terminal is the right split.
-	leftW := m.width * 2 / 3
-	if leftW < 46 {
-		leftW = 46
-	}
-	if leftW > 78 {
-		leftW = 78
-	}
+	leftW := min(max(m.width*2/3, 46), 78)
 	rightW := m.width - leftW - 1
 	if rightW < 12 {
 		rightW = 12
@@ -513,7 +499,7 @@ func (m Model) renderPerformance() string {
 	left := m.pane("Devices", m.renderDeviceList(leftW-2, totalH-2), leftW, totalH, true)
 	right := m.pane(m.inspectorTitle(), m.renderDetail(rightW-2, totalH-2), rightW, totalH, false)
 	lines := make([]string, 0, totalH)
-	for i := 0; i < totalH; i++ {
+	for i := range totalH {
 		var l, r string
 		if i < len(left) {
 			l = left[i]
@@ -561,10 +547,7 @@ func (m Model) renderDeviceList(width, height int) []string {
 	if start < 0 {
 		start = 0
 	}
-	end := start + height
-	if end > len(rows) {
-		end = len(rows)
-	}
+	end := min(start+height, len(rows))
 
 	sparkW := 30
 	if width < 58 {
@@ -572,10 +555,7 @@ func (m Model) renderDeviceList(width, height int) []string {
 	}
 	// marker(2) + label + space + value(11) + space + sparkline + trailing
 	// space, so the sparkline never touches the pane border.
-	labelW := width - sparkW - 16
-	if labelW < 6 {
-		labelW = 6
-	}
+	labelW := max(width-sparkW-16, 6)
 
 	out := make([]string, 0, end-start)
 	for _, r := range rows[start:end] {
@@ -713,10 +693,7 @@ func (m Model) renderDetail(width, height int) []string {
 
 // detailSparkWidth leaves room for the 14-cell label column and a margin.
 func detailSparkWidth(width, reserved int) int {
-	w := width - reserved
-	if w < 4 {
-		w = 4
-	}
+	w := max(width-reserved, 4)
 	return w
 }
 
@@ -726,10 +703,14 @@ func (m Model) cpuDetail(width, height int) []string {
 	if c.TempC.OK {
 		tempStyle = m.pal.tempStyle(c.TempC.V)
 	}
+	freq := OptPct(c.FreqMHz) + " MHz"
+	if c.FreqMHz.OK && c.FreqSource != "" {
+		freq += " (" + c.FreqSource + ")"
+	}
 	left := []kvCell{
 		{label: "utilization", value: m.pal.pctText(c.UtilizationPct) + " %", style: m.pal.value},
 		{label: "kernel", value: m.pal.pctText(c.KernelPct) + " %", style: m.pal.value},
-		{label: "frequency", value: OptPct(c.FreqMHz) + " MHz (" + c.FreqSource + ")", style: m.pal.value},
+		{label: "frequency", value: freq, style: m.pal.value},
 		{label: "base", value: OptPct(c.BaseFreqMHz) + " MHz", style: m.pal.value},
 		{label: "governor", value: OptString(c.Governor), style: m.pal.value},
 		{label: "driver", value: OptString(c.ScalingDriver), style: m.pal.value},
@@ -769,7 +750,7 @@ func (m Model) cpuDetail(width, height int) []string {
 		cols = 2
 	}
 	per := (len(c.PerThreadPct) + cols - 1) / cols
-	for row := 0; row < per; row++ {
+	for row := range per {
 		var parts []string
 		for col := 0; col < cols; col++ {
 			i := col*per + row
@@ -813,6 +794,10 @@ func (m Model) diskDetail(width int, id string) []string {
 		if d.ID != id {
 			continue
 		}
+		mounts := "—"
+		if len(d.Mounts) > 0 {
+			mounts = strings.Join(d.Mounts, ", ")
+		}
 		return []string{
 			m.pal.kv("busy", m.pal.pctText(d.BusyPct)+" %"),
 			m.pal.kv("spark", m.pal.spark(m.ringValues("disk:"+id), detailSparkWidth(width, 16), 100, "disk")),
@@ -826,7 +811,7 @@ func (m Model) diskDetail(width int, id string) []string {
 			m.pal.kv("capacity", OptBytes(d.CapacityBytes)),
 			m.pal.kv("read total", FormatBytes(d.ReadTotal)),
 			m.pal.kv("write total", FormatBytes(d.WriteTotal)),
-			m.pal.kv("mounts", strings.Join(d.Mounts, ", ")),
+			m.pal.kv("mounts", mounts),
 		}
 	}
 	return []string{"disk " + id + " disappeared"}
@@ -883,8 +868,10 @@ func (m Model) zfsDetail(width, height int, name string) []string {
 	// Keep the tail whole: blank + heading + caveat + column header + at least
 	// one process row, otherwise leave it out instead of cutting it mid-row.
 	if height <= 0 || height-len(lines) >= 5 {
-		lines = append(lines, "", m.pal.heading.Render("top processes by disk I/O"))
-		lines = append(lines, m.pal.dim.Render("  (system-wide disk I/O; no per-pool attribution)"))
+		lines = append(lines, "",
+			m.pal.heading.Render("top processes by disk I/O"),
+			m.pal.dim.Render("  (system-wide disk I/O; no per-pool attribution)"),
+		)
 		if len(procs) == 0 {
 			lines = append(lines, m.pal.dim.Render("  (no processes)"))
 			return lines
@@ -898,7 +885,7 @@ func (m Model) zfsDetail(width, height int, name string) []string {
 				procs = procs[:avail]
 			}
 		}
-		lines = append(lines, m.diskProcHeader(width))
+		lines = append(lines, m.diskProcHeader())
 		for _, pr := range procs {
 			lines = append(lines, m.diskProcRow(pr, width))
 		}
@@ -953,15 +940,12 @@ func diskProcList(table models.ProcessTable) []diskProc {
 	return list
 }
 
-func (m Model) diskProcHeader(width int) string {
+func (m Model) diskProcHeader() string {
 	return m.pal.label.Render(fmt.Sprintf("  %7s  %10s  %s", "PID", "DISK", "NAME"))
 }
 
 func (m Model) diskProcRow(p diskProc, width int) string {
-	nameW := width - 23
-	if nameW < 4 {
-		nameW = 4
-	}
+	nameW := max(width-23, 4)
 	return fmt.Sprintf("  %7d  %s  %s",
 		p.pid,
 		m.pal.rateStyle(p.bps).Render(PadLeft(FormatRate(p.bps), 10)),
@@ -1013,7 +997,7 @@ func topUsageProcsN(table models.ProcessTable, byCPU bool, n int) []usageProc {
 	return list
 }
 
-func (m Model) usageProcHeader(width int, byCPU bool) string {
+func (m Model) usageProcHeader(byCPU bool) string {
 	if byCPU {
 		return m.pal.label.Render(fmt.Sprintf("  %7s  %6s  %9s  %s", "PID", "CPU %", "MEM", "NAME"))
 	}
@@ -1025,10 +1009,7 @@ func (m Model) usageProcRow(p usageProc, width int, byCPU bool) string {
 	if proc, ok := m.table.Procs[p.pid]; ok {
 		name = DisplayName(proc)
 	}
-	nameW := width - 30
-	if nameW < 4 {
-		nameW = 4
-	}
+	nameW := max(width-30, 4)
 	cpu := PadLeft(m.pal.pctText(p.cpu)+"%", 6)
 	mem := FormatBytes(p.mem)
 	if byCPU {
@@ -1058,7 +1039,7 @@ func (m Model) appendTopProcs(lines []string, width, height int, byCPU bool, hea
 			procs = procs[:avail]
 		}
 	}
-	lines = append(lines, m.usageProcHeader(width, byCPU))
+	lines = append(lines, m.usageProcHeader(byCPU))
 	for _, p := range procs {
 		lines = append(lines, m.usageProcRow(p, width, byCPU))
 	}
@@ -1095,10 +1076,7 @@ func (m Model) gpuDetail(width, height int, id string) []string {
 		// truncates a graph into a row of ellipses.
 		graphW := 24
 		if colW := (width - 1) / 2; colW >= 32 {
-			graphW = colW - 12
-			if graphW > 24 {
-				graphW = 24
-			}
+			graphW = min(colW-12, 24)
 		} else if width-14 > 4 {
 			graphW = width - 14
 		}
@@ -1174,7 +1152,7 @@ func (m Model) gpuDetail(width, height int, id string) []string {
 					procs = procs[:avail]
 				}
 			}
-			lines = append(lines, m.gpuProcHeader(width))
+			lines = append(lines, m.gpuProcHeader())
 			for _, p := range procs {
 				lines = append(lines, m.gpuProcRow(p, width))
 			}
@@ -1221,7 +1199,7 @@ func gpuProcList(g models.GPUSnapshot) []gpuProc {
 	return list
 }
 
-func (m Model) gpuProcHeader(width int) string {
+func (m Model) gpuProcHeader() string {
 	return m.pal.label.Render(fmt.Sprintf("  %7s  %6s  %9s  %s", "PID", "GPU %", "VRAM", "NAME"))
 }
 
@@ -1230,10 +1208,7 @@ func (m Model) gpuProcRow(p gpuProc, width int) string {
 	if proc, ok := m.table.Procs[p.pid]; ok {
 		name = DisplayName(proc)
 	}
-	nameW := width - 30
-	if nameW < 4 {
-		nameW = 4
-	}
+	nameW := max(width-30, 4)
 	return fmt.Sprintf("  %7d  %s  %9s  %s",
 		p.pid,
 		PadLeft(m.pal.pctText(p.pct)+"%", 6),

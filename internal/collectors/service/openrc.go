@@ -6,7 +6,6 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/sk3y04/mcmon/internal/models"
 )
@@ -23,7 +22,7 @@ type openrcBackend struct {
 
 // newOpenRC returns a backend only when systemd is absent and OpenRC state
 // exists on this host.
-func newOpenRC(sysRoot string) (*openrcBackend, bool) {
+func newOpenRC() (*openrcBackend, bool) {
 	if _, err := os.Stat("/run/systemd/system"); err == nil {
 		return nil, false
 	}
@@ -37,7 +36,7 @@ func newOpenRC(sysRoot string) (*openrcBackend, bool) {
 	}, true
 }
 
-func (o *openrcBackend) refresh(now time.Time) []models.Service {
+func (o *openrcBackend) refresh() []models.Service {
 	enabled := map[string]bool{}
 	levels, err := os.ReadDir(o.runlevels)
 	if err != nil {
@@ -67,7 +66,7 @@ func (o *openrcBackend) refresh(now time.Time) []models.Service {
 	out := make([]models.Service, 0, len(names))
 	for _, name := range names {
 		s := models.Service{
-			ID:          ServiceID(models.ScopeSystem, "openrc:"+name),
+			ID:          UnitID(models.ScopeSystem, "openrc:"+name),
 			Scope:       models.ScopeSystem,
 			Name:        name,
 			Enabled:     true,
@@ -109,7 +108,7 @@ func (o *openrcBackend) stateDir(name string) map[string]bool {
 func (o *openrcBackend) readPID(name string) (uint32, bool) {
 	for _, p := range []string{
 		filepath.Join(o.runDir, name+".pid"),
-		filepath.Join("/run", name+".pid"),
+		"/run/" + name + ".pid",
 	} {
 		b, err := os.ReadFile(p)
 		if err != nil {

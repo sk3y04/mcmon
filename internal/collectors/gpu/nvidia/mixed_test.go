@@ -26,18 +26,11 @@ func (fakeXe) SampleDevices(_ context.Context, now time.Time) ([]models.GPUDynam
 }
 func (fakeXe) Close() error      { return nil }
 func (fakeXe) Drivers() []string { return []string{"xe"} }
-func (fakeXe) DeviceByPDev(p string) (string, bool, bool) {
+func (fakeXe) DeviceByPDev(p string) (id string, integrated, ok bool) {
 	return p, false, p == "0000:43:00.0" || p == "0000:63:00.0"
 }
 func (fakeXe) Map(r drmfd.Record, res drmfd.Result, i bool) models.GPUProcessUsage {
 	return drmfd.MapXe(r, res, i)
-}
-
-// sweepOnce returns one fixed item list.
-type sweepOnce struct{ items []gpu.FdinfoItem }
-
-func (s sweepOnce) Sweep(context.Context, time.Time) ([]gpu.FdinfoItem, error) {
-	return s.items, nil
 }
 
 func xeRec(pdev string, client, cyc, total uint64) drmfd.Record {

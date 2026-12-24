@@ -19,7 +19,7 @@ type Options struct {
 	SysRoot  string
 }
 
-// Collector implements gpu.GPUCollector and gpu.ProcessSampler for NVIDIA.
+// Collector implements gpu.Collector and gpu.ProcessSampler for NVIDIA.
 type Collector struct {
 	api      nvmlAPI
 	procRoot string
@@ -51,6 +51,7 @@ func newWith(api nvmlAPI, o Options) *Collector {
 	return &Collector{api: api, procRoot: proc, sysRoot: sys, warned: map[string]bool{}}
 }
 
+// Vendor implements gpu.Collector.
 func (*Collector) Vendor() models.Vendor { return models.VendorNVIDIA }
 
 // TakeWarnings returns and clears pending warnings.
@@ -99,7 +100,7 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 	c.lastSeen = c.lastSeen[:0]
 	c.lastProcMem = c.lastProcMem[:0]
 	var out []models.GPUStatic
-	for i := 0; i < n; i++ {
+	for i := range n {
 		if ctx.Err() != nil {
 			break
 		}
@@ -155,8 +156,8 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.GPUDynamic, error) {
 	out := make([]models.GPUDynamic, 0, len(c.devs))
 	for i, d := range c.devs {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
 		dyn := models.GPUDynamic{ID: c.ids[i], At: now}
 		if gpuPct, _, r := d.Utilization(); r == retOK {
@@ -214,12 +215,12 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 
 // SampleProcesses attributes per-process memory and utilisation. NVML is the
 // only source here: NVIDIA cards expose no DRM fdinfo engine data.
-func (c *Collector) SampleProcesses(ctx context.Context, now time.Time) (map[string]map[uint32]models.GPUProcessUsage, error) {
+func (c *Collector) SampleProcesses(ctx context.Context, _ time.Time) (map[string]map[uint32]models.GPUProcessUsage, error) {
 	c.detectContainer()
 	res := make(map[string]map[uint32]models.GPUProcessUsage, len(c.devs))
 	for i, d := range c.devs {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return res, err
 		}
 		procs := map[uint32]models.GPUProcessUsage{}
 		add := func(list []procInfo, kind models.GPUKind) {
@@ -280,7 +281,7 @@ func (c *Collector) detectContainer() {
 		return
 	}
 	c.warned["container-check"] = true
-	b, err := os.ReadFile(filepath.Join(c.procRoot, "self/cgroup"))
+	b, err := os.ReadFile(filepath.Join(c.procRoot, "self", "cgroup"))
 	if err != nil {
 		return
 	}
@@ -307,7 +308,7 @@ func readMeminfoBytes(path string) (total, avail uint64) {
 	if err != nil {
 		return 0, 0
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		f := strings.Fields(line)
 		if len(f) < 2 {
 			continue
@@ -331,6 +332,6 @@ func readMeminfoBytes(path string) (total, avail uint64) {
 func (c *Collector) AbsentReason() string { return c.absentReason }
 
 var (
-	_ gpu.GPUCollector   = (*Collector)(nil)
+	_ gpu.Collector      = (*Collector)(nil)
 	_ gpu.ProcessSampler = (*Collector)(nil)
 )

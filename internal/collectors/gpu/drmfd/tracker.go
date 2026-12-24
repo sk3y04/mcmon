@@ -13,12 +13,11 @@ type Key struct {
 }
 
 type entry struct {
-	at       time.Time
-	ns       map[string]uint64
-	cycles   map[string]uint64
-	total    map[string]uint64
-	pct      map[string]float64
-	startTks uint64
+	at     time.Time
+	ns     map[string]uint64
+	cycles map[string]uint64
+	total  map[string]uint64
+	pct    map[string]float64
 }
 
 // Result is the outcome of Observe for one fdinfo record.
@@ -67,20 +66,23 @@ func (t *Tracker) Observe(now time.Time, pid uint32, r Record) Result {
 		return Result{Pct: fresh.pct}
 	}
 	pct := make(map[string]float64, len(r.EngineNS)+len(r.Cycles))
-	keepBaseline := false
 
 	dt := now.Sub(prev.at).Nanoseconds()
 	if len(r.EngineNS) > 0 {
-		if dt <= 0 {
-			keepBaseline = true
-		}
 		for name, cur := range r.EngineNS {
 			p := prev.ns[name] // absent in prev == 0 (amdgpu omits idle engines)
-			if cur < p {       // counter went backwards: stay on the larger value
-				keepBaseline = true
+			if cur < p {
+				// Counter regression (driver/GPU reset or a wrap). Report the
+				// previous percentage for this one interval, then rebase to the
+				// current counters (fresh below). Holding the pre-reset
+				// baseline would pin the stale value until the counter climbed
+				// back past it, which on a 64-bit ns counter is effectively
+				// forever.
+				pct[name] = prev.pct[name]
 				continue
 			}
 			if dt <= 0 {
+				pct[name] = 0
 				continue
 			}
 			capN := uint64(1)
@@ -97,12 +99,20 @@ func (t *Tracker) Observe(now time.Time, pid uint32, r Record) Result {
 		}
 		pc, pt := prev.cycles[cls], prev.total[cls]
 		if cur < pc || tot < pt {
-			keepBaseline = true
+			// As above: carry one interval, then rebase. This is the reset
+			// case: the 64-bit GPU timestamp can drop back to zero after a
+			// wedge/reset while the GPU is already busy again, so keeping the
+			// old baseline would show a stale percentage for a long time.
+			pct[cls] = prev.pct[cls]
 			continue
 		}
 		dT := tot - pt
 		if dT == 0 {
-			keepBaseline = true
+			// The GPU timestamp did not advance (idle/runtime-suspended GPU).
+			// The cycle formula defines busy% as 0 for ΔT == 0; carrying the
+			// previous percentage here would freeze a stale value for as long
+			// as the timestamp stays put.
+			pct[cls] = 0
 			continue
 		}
 		capN := uint64(1)
@@ -111,18 +121,8 @@ func (t *Tracker) Observe(now time.Time, pid uint32, r Record) Result {
 		}
 		pct[cls] = clamp(float64(cur-pc) * 100 / (float64(dT) * float64(capN)))
 	}
-	if keepBaseline {
-		// Re-use the old baseline (counters AND timestamp) and the previous
-		// percentages so the next interval is computed against a coherent pair.
-		for n, v := range prev.pct {
-			if _, ok := pct[n]; !ok {
-				pct[n] = v
-			}
-		}
-		prev.pct = pct
-		t.cur[k] = prev
-		return Result{Pct: pct, Valid: true}
-	}
+	// fresh always holds THIS sample's counters, so every branch above that
+	// cannot form a ratio has already rebased the next interval.
 	fresh.pct = pct
 	t.cur[k] = fresh
 	return Result{Pct: pct, Valid: true}

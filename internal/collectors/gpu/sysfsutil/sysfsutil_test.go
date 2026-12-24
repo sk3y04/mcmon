@@ -53,9 +53,9 @@ func TestEnumerateDRM(t *testing.T) {
 
 func TestEnumerateDRMSkipsConnectors(t *testing.T) {
 	root := t.TempDir()
-	put(t, filepath.Join(root, "class/drm/card0/device/uevent"), "PCI_SLOT_NAME=0000:00:02.0\n")
-	put(t, filepath.Join(root, "class/drm/card0-DP-1/status"), "connected\n")
-	put(t, filepath.Join(root, "class/drm/renderD128"), "")
+	put(t, filepath.Join(root, "class", "drm", "card0", "device", "uevent"), "PCI_SLOT_NAME=0000:00:02.0\n")
+	put(t, filepath.Join(root, "class", "drm", "card0-DP-1", "status"), "connected\n")
+	put(t, filepath.Join(root, "class", "drm", "renderD128"), "")
 	devs, err := EnumerateDRM(root)
 	if err != nil {
 		t.Fatal(err)
@@ -86,13 +86,13 @@ func TestPCIGen(t *testing.T) {
 
 func TestPCIeLinkMinOverBridges(t *testing.T) {
 	root := t.TempDir()
-	br := filepath.Join(root, "bus/pci/devices/0000:00:01.1")
+	br := filepath.Join(root, "bus", "pci", "devices", "0000:00:01.1")
 	ep := filepath.Join(br, "0000:0a:00.0")
 	put(t, filepath.Join(br, "current_link_speed"), "8.0 GT/s PCIe\n")
 	put(t, filepath.Join(br, "current_link_width"), "8\n")
 	put(t, filepath.Join(br, "max_link_speed"), "32.0 GT/s PCIe\n")
 	put(t, filepath.Join(br, "max_link_width"), "16\n")
-	if err := os.MkdirAll(filepath.Join(root, "bus/pci/drivers/pcieport"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "bus", "pci", "drivers", "pcieport"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(ep, 0o755); err != nil {
@@ -103,7 +103,7 @@ func TestPCIeLinkMinOverBridges(t *testing.T) {
 	}
 	// Real sysfs exposes the endpoint as a symlink under bus/pci/devices.
 	if err := os.Symlink(filepath.Join("0000:00:01.1", "0000:0a:00.0"),
-		filepath.Join(root, "bus/pci/devices/0000:0a:00.0")); err != nil {
+		filepath.Join(root, "bus", "pci", "devices", "0000:0a:00.0")); err != nil {
 		t.Fatal(err)
 	}
 	put(t, filepath.Join(ep, "current_link_speed"), "16.0 GT/s PCIe\n")
@@ -120,13 +120,13 @@ func TestPCIeLinkMinOverBridges(t *testing.T) {
 
 func TestPCIeLinkDiscardsContradictoryMaxima(t *testing.T) {
 	root := t.TempDir()
-	br := filepath.Join(root, "bus/pci/devices/0000:00:01.1")
+	br := filepath.Join(root, "bus", "pci", "devices", "0000:00:01.1")
 	ep := filepath.Join(br, "0000:0a:00.0")
 	put(t, filepath.Join(br, "current_link_speed"), "8.0 GT/s PCIe\n")
 	put(t, filepath.Join(br, "current_link_width"), "8\n")
 	put(t, filepath.Join(br, "max_link_speed"), "2.5 GT/s PCIe\n") // broken: below current
 	put(t, filepath.Join(br, "max_link_width"), "1\n")
-	if err := os.MkdirAll(filepath.Join(root, "bus/pci/drivers/pcieport"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "bus", "pci", "drivers", "pcieport"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.MkdirAll(ep, 0o755); err != nil {
@@ -137,7 +137,7 @@ func TestPCIeLinkDiscardsContradictoryMaxima(t *testing.T) {
 	}
 	// Real sysfs exposes the endpoint as a symlink under bus/pci/devices.
 	if err := os.Symlink(filepath.Join("0000:00:01.1", "0000:0a:00.0"),
-		filepath.Join(root, "bus/pci/devices/0000:0a:00.0")); err != nil {
+		filepath.Join(root, "bus", "pci", "devices", "0000:0a:00.0")); err != nil {
 		t.Fatal(err)
 	}
 	got := PCIeLink(root, "0000:0a:00.0")
@@ -152,9 +152,9 @@ func TestPCIeLinkDiscardsContradictoryMaxima(t *testing.T) {
 func TestPCIeLinkSkipsOnCardSwitch(t *testing.T) {
 	root := t.TempDir()
 	// 0000:42:01.0 is the on-card switch: it reports 1x gen1 to the GPU.
-	sw := filepath.Join(root, "bus/pci/devices/0000:00:02.0/0000:42:01.0")
+	sw := filepath.Join(root, "bus", "pci", "devices", "0000:00:02.0", "0000:42:01.0")
 	ep := filepath.Join(sw, "0000:43:00.0")
-	host := filepath.Join(root, "bus/pci/devices/0000:00:02.0")
+	host := filepath.Join(root, "bus", "pci", "devices", "0000:00:02.0")
 	put(t, filepath.Join(host, "current_link_speed"), "16.0 GT/s PCIe\n")
 	put(t, filepath.Join(host, "current_link_width"), "8\n")
 	put(t, filepath.Join(host, "max_link_speed"), "32.0 GT/s PCIe\n")
@@ -163,7 +163,7 @@ func TestPCIeLinkSkipsOnCardSwitch(t *testing.T) {
 	put(t, filepath.Join(sw, "current_link_width"), "1\n")
 	put(t, filepath.Join(sw, "max_link_speed"), "2.5 GT/s PCIe\n")
 	put(t, filepath.Join(sw, "max_link_width"), "1\n")
-	if err := os.MkdirAll(filepath.Join(root, "bus/pci/drivers/pcieport"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(root, "bus", "pci", "drivers", "pcieport"), 0o755); err != nil {
 		t.Fatal(err)
 	}
 	for _, d := range []string{host, sw} {
@@ -178,7 +178,7 @@ func TestPCIeLinkSkipsOnCardSwitch(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := os.Symlink(filepath.Join("0000:00:02.0", "0000:42:01.0", "0000:43:00.0"),
-		filepath.Join(root, "bus/pci/devices/0000:43:00.0")); err != nil {
+		filepath.Join(root, "bus", "pci", "devices", "0000:43:00.0")); err != nil {
 		t.Fatal(err)
 	}
 	got := PCIeLink(root, "0000:43:00.0")
@@ -192,8 +192,8 @@ func TestPCIeLinkSkipsOnCardSwitch(t *testing.T) {
 
 func TestFindHwmonByName(t *testing.T) {
 	root := t.TempDir()
-	put(t, filepath.Join(root, "hwmon/hwmon7/name"), "xe\n")
-	put(t, filepath.Join(root, "hwmon/hwmon3/name"), "amdgpu\n")
+	put(t, filepath.Join(root, "hwmon", "hwmon7", "name"), "xe\n")
+	put(t, filepath.Join(root, "hwmon", "hwmon3", "name"), "amdgpu\n")
 	if d, ok := FindHwmon(root, "amdgpu"); !ok || filepath.Base(d) != "hwmon3" {
 		t.Fatalf("amdgpu hwmon = %q %v", d, ok)
 	}

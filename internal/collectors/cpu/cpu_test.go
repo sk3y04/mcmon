@@ -8,8 +8,6 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
-
-	"github.com/sk3y04/mcmon/internal/models"
 )
 
 const fixtureDir = "../../testdata"
@@ -33,16 +31,15 @@ func put(t *testing.T, path string, b []byte) {
 	}
 }
 
-// mkProc builds a fake /proc with the given stat variant and three threads in
-// two processes.
-func mkProc(t *testing.T, statVariant string) string {
+// mkProc builds a fake /proc with stat_t0 and three threads in two processes.
+func mkProc(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	put(t, filepath.Join(root, "stat"), fixture(t, "proc/"+statVariant))
+	put(t, filepath.Join(root, "stat"), fixture(t, "proc/stat_t0"))
 	put(t, filepath.Join(root, "cpuinfo"), fixture(t, "proc/cpuinfo"))
 	put(t, filepath.Join(root, "loadavg"), fixture(t, "proc/loadavg"))
 	put(t, filepath.Join(root, "uptime"), fixture(t, "proc/uptime"))
-	put(t, filepath.Join(root, "sys/fs/file-nr"), fixture(t, "proc/sys/fs/file-nr"))
+	put(t, filepath.Join(root, "sys", "fs", "file-nr"), fixture(t, "proc/sys/fs/file-nr"))
 	for _, p := range []string{"42/task/42", "43/task/43", "43/task/44"} {
 		if err := os.MkdirAll(filepath.Join(root, p), 0o755); err != nil {
 			t.Fatal(err)
@@ -84,7 +81,7 @@ func near(t *testing.T, name string, got, want float64) {
 }
 
 func TestStatPercentages(t *testing.T) {
-	proc := mkProc(t, "stat_t0")
+	proc := mkProc(t)
 	sys := mkSys(t)
 	c := New(Options{ProcRoot: proc, SysRoot: sys})
 	ctx := context.Background()
@@ -124,7 +121,7 @@ func TestStatPercentages(t *testing.T) {
 }
 
 func TestStaticFields(t *testing.T) {
-	proc := mkProc(t, "stat_t0")
+	proc := mkProc(t)
 	sys := mkSys(t)
 	c := New(Options{ProcRoot: proc, SysRoot: sys})
 	s, _ := c.Collect(context.Background(), time.Unix(1000, 0))
@@ -174,7 +171,7 @@ func TestStaticFields(t *testing.T) {
 }
 
 func TestFreqFallbacks(t *testing.T) {
-	proc := mkProc(t, "stat_t0")
+	proc := mkProc(t)
 
 	// No cpufreq tree at all: /proc/cpuinfo "cpu MHz" wins.
 	sys := t.TempDir()
@@ -196,9 +193,9 @@ func TestFreqFallbacks(t *testing.T) {
 }
 
 func TestRaplPower(t *testing.T) {
-	proc := mkProc(t, "stat_t0")
+	proc := mkProc(t)
 	sys := mkSys(t)
-	dir := filepath.Join(sys, "class/powercap/intel-rapl:0")
+	dir := filepath.Join(sys, "class", "powercap", "intel-rapl:0")
 	put(t, filepath.Join(dir, "energy_uj"), fixture(t, "sys/class/powercap/intel-rapl:0/energy_uj_t0"))
 
 	c := New(Options{ProcRoot: proc, SysRoot: sys})
@@ -223,7 +220,7 @@ func TestRaplPower(t *testing.T) {
 
 func TestRaplWrap(t *testing.T) {
 	sys := t.TempDir()
-	dir := filepath.Join(sys, "class/powercap/intel-rapl:0")
+	dir := filepath.Join(sys, "class", "powercap", "intel-rapl:0")
 	put(t, filepath.Join(dir, "name"), []byte("package-0\n"))
 	put(t, filepath.Join(dir, "max_energy_range_uj"), []byte("1000\n"))
 	put(t, filepath.Join(dir, "energy_uj"), []byte("900\n"))
@@ -237,11 +234,13 @@ func TestRaplWrap(t *testing.T) {
 }
 
 func TestHotPluggedCPU(t *testing.T) {
-	proc := mkProc(t, "stat_t0")
+	proc := mkProc(t)
 	sys := mkSys(t)
 	c := New(Options{ProcRoot: proc, SysRoot: sys})
 	ctx := context.Background()
-	c.Collect(ctx, time.Unix(1000, 0))
+	if _, err := c.Collect(ctx, time.Unix(1000, 0)); err != nil {
+		t.Fatal(err)
+	}
 	// A third CPU appears with only its own counters: it starts at 0.
 	put(t, filepath.Join(proc, "stat"), []byte("cpu  1300 100 700 8400 600 20 10 50 0 0\n"+
 		"cpu0 700 50 350 4200 300 10 5 25 0 0\ncpu1 600 50 350 4200 300 10 5 25 0 0\n"+
@@ -276,7 +275,9 @@ func TestLiveCPU(t *testing.T) {
 	}
 	c := New(Options{})
 	ctx := context.Background()
-	c.Collect(ctx, time.Now())
+	if _, err := c.Collect(ctx, time.Now()); err != nil {
+		t.Fatal(err)
+	}
 	time.Sleep(120 * time.Millisecond)
 	s, err := c.Collect(ctx, time.Now())
 	if err != nil {
@@ -290,7 +291,7 @@ func TestLiveCPU(t *testing.T) {
 			t.Fatalf("thread %d out of range: %v", i, v)
 		}
 	}
-	var _ models.Opt[float64] = s.FreqMHz
+	var _ = s.FreqMHz
 }
 
 // TestProcCensusKeepsPreviousOnReadError is the regression test for a failed
@@ -347,7 +348,7 @@ func TestReadTempsPerCore(t *testing.T) {
 	write("class/hwmon/hwmon0/temp3_label", "Core 1\n")
 	write("class/hwmon/hwmon0/temp3_input", "43000\n")
 	// Four logical CPUs: two physical cores with two SMT siblings each.
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		write(fmt.Sprintf("devices/system/cpu/cpu%d/topology/core_id", i),
 			fmt.Sprintf("%d\n", i/2))
 	}
@@ -367,11 +368,11 @@ func TestReadTempsPerCore(t *testing.T) {
 
 	// AMD k10temp publishes Tctl/Tccd, not per-core channels: package only.
 	amd := t.TempDir()
-	put(t, filepath.Join(amd, "class/hwmon/hwmon0/name"), []byte("k10temp\n"))
-	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp1_label"), []byte("Tctl\n"))
-	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp1_input"), []byte("78000\n"))
-	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp2_label"), []byte("Tccd1\n"))
-	put(t, filepath.Join(amd, "class/hwmon/hwmon0/temp2_input"), []byte("72250\n"))
+	put(t, filepath.Join(amd, "class", "hwmon", "hwmon0", "name"), []byte("k10temp\n"))
+	put(t, filepath.Join(amd, "class", "hwmon", "hwmon0", "temp1_label"), []byte("Tctl\n"))
+	put(t, filepath.Join(amd, "class", "hwmon", "hwmon0", "temp1_input"), []byte("78000\n"))
+	put(t, filepath.Join(amd, "class", "hwmon", "hwmon0", "temp2_label"), []byte("Tccd1\n"))
+	put(t, filepath.Join(amd, "class", "hwmon", "hwmon0", "temp2_input"), []byte("72250\n"))
 	pkg, per = readTemps(amd, 16)
 	if !pkg.OK || pkg.V != 78 {
 		t.Fatalf("k10temp package = %+v, want 78", pkg)

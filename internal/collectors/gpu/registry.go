@@ -3,6 +3,8 @@ package gpu
 import (
 	"context"
 	"errors"
+	"maps"
+	"slices"
 	"sort"
 	"sync"
 	"sync/atomic"
@@ -25,12 +27,12 @@ type FdinfoSweeper interface {
 
 // Registry runs every present vendor in parallel and merges the result.
 type Registry struct {
-	collectors []GPUCollector
+	collectors []Collector
 	sweeper    FdinfoSweeper // may be nil: no DRM attribution
 	tracker    *drmfd.Tracker
 	statics    map[string]models.GPUStatic
-	owner      map[string]GPUCollector // device ID -> collector
-	active     []GPUCollector          // collectors whose Discover succeeded
+	owner      map[string]Collector // device ID -> collector
+	active     []Collector          // collectors whose Discover succeeded
 	// sweepEvery thins the fdinfo walk: 1 (default) sweeps every tick, N sweeps
 	// every Nth tick and carries the previous fdinfo attribution in between.
 	sweepEvery atomic.Int32
@@ -46,9 +48,9 @@ type Registry struct {
 }
 
 // NewRegistry builds a registry. Order of collectors is irrelevant.
-func NewRegistry(sw FdinfoSweeper, cs ...GPUCollector) *Registry {
+func NewRegistry(sw FdinfoSweeper, cs ...Collector) *Registry {
 	return &Registry{collectors: cs, sweeper: sw, tracker: drmfd.NewTracker(),
-		statics: map[string]models.GPUStatic{}, owner: map[string]GPUCollector{},
+		statics: map[string]models.GPUStatic{}, owner: map[string]Collector{},
 	}
 }
 
@@ -71,9 +73,9 @@ func (r *Registry) SetSweepEvery(n int) {
 // appears within one call. The new maps are swapped in whole, so a vendor that
 // fails transiently cannot leave the registry half-populated.
 func (r *Registry) Discover(ctx context.Context) {
-	active := make([]GPUCollector, 0, len(r.collectors))
+	active := make([]Collector, 0, len(r.collectors))
 	statics := make(map[string]models.GPUStatic, len(r.statics))
-	owner := make(map[string]GPUCollector, len(r.owner))
+	owner := make(map[string]Collector, len(r.owner))
 	for _, c := range r.collectors {
 		devs, err := c.Discover(ctx)
 		if err != nil {
@@ -104,6 +106,15 @@ func (r *Registry) Discover(ctx context.Context) {
 // no static record for, i.e. a hot-plug since the last Discover.
 func (r *Registry) NeedsRediscover() bool { return r.needsRediscover }
 
+// EACCESCount reports how many PIDs refused their fd directory in the last
+// fdinfo sweep, or 0 when the sweeper does not expose the counter.
+func (r *Registry) EACCESCount() int {
+	if e, ok := r.sweeper.(interface{ EACCESCount() int }); ok {
+		return e.EACCESCount()
+	}
+	return 0
+}
+
 // Sample takes one unified snapshot. Vendors run concurrently; the fdinfo sweep
 // runs concurrently with them.
 func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapshot {
@@ -116,9 +127,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 	)
 	warn := func(s string) { mu.Lock(); r.Warnings = append(r.Warnings, s); mu.Unlock() }
 	for _, c := range r.active {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			ds, err := c.SampleDevices(ctx, now)
 			if err != nil {
 				warn(string(c.Vendor()) + " devices: " + err.Error())
@@ -134,25 +143,18 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 					warn(string(c.Vendor()) + " processes: " + err.Error())
 				}
 				mu.Lock()
-				for id, pm := range m {
-					procs[id] = pm
-				}
+				maps.Copy(procs, m)
 				mu.Unlock()
 			}
-		}()
+		})
 	}
 	r.tick++
 	// The first tick always sweeps so the UI has attribution immediately; after
 	// that the walk honours the cadence.
-	every := int(r.sweepEvery.Load())
-	if every < 1 {
-		every = 1
-	}
+	every := max(int(r.sweepEvery.Load()), 1)
 	sweepNow := r.sweeper != nil && (r.tick == 1 || every <= 1 || r.tick%uint64(every) == 0)
 	if sweepNow {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			it, err := r.sweeper.Sweep(ctx, now)
 			if err != nil {
 				warn("fdinfo sweep: " + err.Error())
@@ -160,7 +162,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 			mu.Lock()
 			items = it
 			mu.Unlock()
-		}()
+		})
 	}
 	wg.Wait()
 
@@ -219,15 +221,53 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		}
 	}
 
+	// EACCES on another user's fd/ makes the attribution, and any utilisation
+	// derived from it, a lower bound. Only DRM vendors use the fdinfo engine.
+	// The per-device check below decides whether this device's displayed
+	// utilisation actually depends on that attribution.
+
 	out := make([]models.GPUSnapshot, 0, len(r.statics))
 	for id, st := range r.statics {
 		d := dynamics[id]
 		d.ID, d.At = id, now
+		deviceUtil := d.UtilizationPct
 		FixDevice(&d, procs[id])
-		out = append(out, models.GPUSnapshot{Static: st, Dynamic: d, Procs: procs[id]})
+		_, drmVendor := r.owner[id].(DRMBackend)
+		limited := false
+		if drmVendor {
+			if deviceUtil.OK {
+				// A device counter sees every client, including processes whose
+				// /proc/<pid>/fd we cannot read. Flag the banner only when it
+				// reports materially more than the readable per-process sum, so
+				// an unrelated root daemon does not light it up forever.
+				sum := sumProcGPU(procs[id])
+				limited = deviceUtil.V >= 5 && sum+5 < deviceUtil.V
+			} else {
+				// No device counter: utilisation is derived from the process
+				// sum, so unreadable PIDs make it a lower bound.
+				limited = r.EACCESCount() > 0
+			}
+		}
+		out = append(out, models.GPUSnapshot{Static: st, Dynamic: d, Procs: procs[id],
+			AttributionLimited: limited})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Static.ID < out[j].Static.ID })
 	return out
+}
+
+// sumProcGPU is the readable per-process utilisation of one device, capped at
+// 100 % the same way FixDevice caps it.
+func sumProcGPU(procs map[uint32]models.GPUProcessUsage) float64 {
+	var sum float64
+	for _, p := range procs {
+		if p.Valid {
+			sum += p.GPUPct.Or(0)
+		}
+	}
+	if sum > 100 {
+		sum = 100
+	}
+	return sum
 }
 
 // Close closes all collectors.
@@ -238,12 +278,7 @@ func (r *Registry) Close() {
 }
 
 func contains(l []string, s string) bool {
-	for _, x := range l {
-		if x == s {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(l, s)
 }
 
 func addOpt(a, b models.Opt[float64]) models.Opt[float64] {

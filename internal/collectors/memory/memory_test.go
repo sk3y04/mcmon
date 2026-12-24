@@ -93,11 +93,11 @@ func TestZramAndARC(t *testing.T) {
 	proc := t.TempDir()
 	sys := t.TempDir()
 	put(t, filepath.Join(proc, "meminfo"), fixture(t, "proc/meminfo"))
-	put(t, filepath.Join(sys, "block/zram0/mm_stat"),
+	put(t, filepath.Join(sys, "block", "zram0", "mm_stat"),
 		[]byte("1000 400 300 0 0 0 0 0 0 0 0\n"))
-	put(t, filepath.Join(sys, "block/zram1/mm_stat"),
+	put(t, filepath.Join(sys, "block", "zram1", "mm_stat"),
 		[]byte("100 50 20 0 0 0 0 0 0 0 0\n"))
-	put(t, filepath.Join(proc, "spl/kstat/zfs/arcstats"),
+	put(t, filepath.Join(proc, "spl", "kstat", "zfs", "arcstats"),
 		[]byte("13 1 0x01 128 8 1\nname type data\nsize 4 1000000\nc_min 4 400000\n"))
 
 	c := New(Options{ProcRoot: proc, SysRoot: sys})

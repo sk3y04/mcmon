@@ -54,6 +54,7 @@ func New(o Options) *Collector {
 		static: map[string]diskStatic{}}
 }
 
+// Name implements collectors.Collector.
 func (*Collector) Name() string { return "disk" }
 
 // TakeWarnings implements collectors.Warner.
@@ -145,9 +146,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 // readDiskStatic reads the identity files of one device.
 func readDiskStatic(dev, id string) diskStatic {
 	var st diskStatic
-	if v := fsutil.ReadString(filepath.Join(dev, "device/vendor")); v != "" {
-		st.model = models.Some(strings.TrimSpace(v + " " + fsutil.ReadString(filepath.Join(dev, "device/model"))))
-	} else if m := fsutil.ReadString(filepath.Join(dev, "device/model")); m != "" {
+	if v := fsutil.ReadString(filepath.Join(dev, "device", "vendor")); v != "" {
+		st.model = models.Some(strings.TrimSpace(v + " " + fsutil.ReadString(filepath.Join(dev, "device", "model"))))
+	} else if m := fsutil.ReadString(filepath.Join(dev, "device", "model")); m != "" {
 		st.model = models.Some(strings.TrimSpace(m))
 	}
 	if st.model.OK && st.model.V == "" {
@@ -185,7 +186,7 @@ func kindOf(devDir, id string) string {
 	case strings.HasPrefix(id, "sr"):
 		return "optical"
 	}
-	if v, ok := fsutil.ReadUint(filepath.Join(devDir, "queue/rotational")); ok {
+	if v, ok := fsutil.ReadUint(filepath.Join(devDir, "queue", "rotational")); ok {
 		if v == 0 {
 			return "ssd"
 		}

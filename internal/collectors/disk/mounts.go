@@ -10,18 +10,18 @@ import (
 // read from <ProcRoot>/self/mountinfo. Only /dev sources are kept.
 func readMounts(procRoot string) map[string][]string {
 	out := map[string][]string{}
-	b, err := os.ReadFile(filepath.Join(procRoot, "self/mountinfo"))
+	b, err := os.ReadFile(filepath.Join(procRoot, "self", "mountinfo"))
 	if err != nil {
 		return out
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		// Fields: id parent maj:min root mountpoint options [optional...] - fstype source superopts
-		sep := strings.Index(line, " - ")
-		if sep < 0 {
+		before, after, ok := strings.Cut(line, " - ")
+		if !ok {
 			continue
 		}
-		left := strings.Fields(line[:sep])
-		right := strings.Fields(line[sep+3:])
+		left := strings.Fields(before)
+		right := strings.Fields(after)
 		if len(left) < 5 || len(right) < 2 {
 			continue
 		}

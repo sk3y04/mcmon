@@ -280,7 +280,7 @@ func TestResizeKeepsLayoutAndSelection(t *testing.T) {
 // cursor marker) into view without overflowing the terminal.
 func TestPerformanceListScrollsToSelection(t *testing.T) {
 	m := newTestModel(t, 100, 24) // stacked: the list pane is short
-	for i := 0; i < 40; i++ {
+	for i := range 40 {
 		m.disks = append(m.disks, models.DiskSnapshot{
 			ID: fmt.Sprintf("sd%c", 'a'+i), Kind: "hdd", BusyPct: 5,
 		})

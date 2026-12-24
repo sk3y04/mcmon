@@ -131,7 +131,7 @@ func TestSweepRescanIdle(t *testing.T) {
 	s := NewSweeper(SweeperOptions{ProcRoot: proc, Workers: 1, RescanIdle: 3})
 	s.Stat = func(string) (os.FileInfo, error) { return charDev(1, 3), nil }
 	ctx := context.Background()
-	for i := 0; i < 4; i++ {
+	for i := range 4 {
 		if _, err := s.Sweep(ctx, time.Unix(int64(i), 0)); err != nil {
 			t.Fatal(err)
 		}

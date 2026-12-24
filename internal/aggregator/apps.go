@@ -1,7 +1,7 @@
 package aggregator
 
 import (
-	"sort"
+	"slices"
 
 	"github.com/sk3y04/mcmon/internal/models"
 )
@@ -112,7 +112,7 @@ func mergedUsageTrack(procs map[uint32]*models.Process, pid uint32, visited map[
 
 func uniqSorted(in []uint32) []uint32 {
 	out := append([]uint32(nil), in...)
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	w := 0
 	for i, v := range out {
 		if i == 0 || v != out[w-1] {

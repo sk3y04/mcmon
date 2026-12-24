@@ -1,5 +1,7 @@
- 1 Performance  2 Apps  3 Processes  4 Services       testhost  up 3d 4h 5m  1s 
-  Name                      PID State     CPU %   Memory    Disk  GPU %  GPU Mem
+ 1 Performance  2 Apps  [3 Processes]  4 Services   testhost · up 3d 4h 5m · 1s 
+  Processes (4) · tree · own                                              1–4/4 
+  Name ▲                    PID State     CPU %   Memory    Disk  GPU %  GPU Mem
+────────────────────────────────────────────────────────────────────────────────
   ├─ foot                    12 sleeping    0.5 80.0 MiB   0 B/s    0.0      0 B
   ├─ gnome-shell             10 sleeping    3.5 300.0 M…   0 B/s   22.0  2.0 GiB
   │  └─ gnome-helper         11 running     1.5 50.0 MiB   0 B/s    0.0      0 B
@@ -19,6 +21,4 @@
 
 
 
-
-
-1-4 tabs · t flat/tree · m merged · s sort · x TERM · X KILL · / filter · ? hel…
+1-4 tabs · t flat/tree · m merged · s/S sort · x/X signal · / filter · p pause …

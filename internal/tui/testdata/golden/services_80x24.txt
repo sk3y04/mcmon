@@ -1,5 +1,7 @@
- 1 Performance  2 Apps  3 Processes  4 Services       testhost  up 3d 4h 5m  1s 
-  Name                   State    PID User   Enabl… CPU %  Memory Description   
+ 1 Performance  2 Apps  3 Processes  [4 Services]   testhost · up 3d 4h 5m · 1s 
+  Services (3 · 2 running)                                                1–3/3 
+  Name ▲                 State    PID User   Enabl… CPU %  Memory Description   
+────────────────────────────────────────────────────────────────────────────────
   app-gnome-shell@autos… running   10 user   yes      5.0 350.0 … —             
   cron.service           disabl…    — —      no       0.0     0 B Periodic Comm…
   sshd.service           running  812 —      yes      0.0     0 B OpenSSH Daemon
@@ -19,6 +21,4 @@
 
 
 
-
-
-1-4 tabs · enter logs · u start · d stop · r restart · e enable · D disable · /…
+1-4 tabs · enter logs · u/d/r/e/D unit · s/S sort · / filter · p pause · ? help…

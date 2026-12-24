@@ -172,7 +172,7 @@ func parseZpoolStatus(out string) []rawPool {
 	var pools []rawPool
 	var cur *rawPool
 	inConfig := false
-	for _, line := range strings.Split(out, "\n") {
+	for line := range strings.SplitSeq(out, "\n") {
 		trimmed := strings.TrimSpace(line)
 		switch {
 		case strings.HasPrefix(trimmed, "pool:"):

@@ -75,19 +75,19 @@ func TestFeedRediscoversOnUnknownDevice(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Unix(1000, 0)
 
-	if got := ids(mustCollect(t, feed, ctx, t0)); len(got) != 1 {
+	if got := ids(mustCollect(ctx, t, feed, t0)); len(got) != 1 {
 		t.Fatalf("first sample: %v", got)
 	}
 	// Hot-plug between ticks: the sample still lists A only, but the vendor now
 	// reports B as well, which sets needsRediscover.
 	f.devs = []models.GPUStatic{dev("A"), dev("B")}
-	if got := ids(mustCollect(t, feed, ctx, t0.Add(time.Second))); len(got) != 1 {
+	if got := ids(mustCollect(ctx, t, feed, t0.Add(time.Second))); len(got) != 1 {
 		t.Fatalf("sample before re-discovery: %v, want [A]", got)
 	}
 	if !r.NeedsRediscover() {
 		t.Fatal("unknown device did not flag a re-discovery")
 	}
-	if got := ids(mustCollect(t, feed, ctx, t0.Add(2*time.Second))); len(got) != 2 {
+	if got := ids(mustCollect(ctx, t, feed, t0.Add(2*time.Second))); len(got) != 2 {
 		t.Fatalf("sample after re-discovery: %v, want [A B]", got)
 	}
 }
@@ -101,19 +101,19 @@ func TestFeedRediscoveryInterval(t *testing.T) {
 	ctx := context.Background()
 	t0 := time.Unix(2000, 0)
 
-	mustCollect(t, feed, ctx, t0)
+	mustCollect(ctx, t, feed, t0)
 	f.devs = []models.GPUStatic{dev("A"), dev("B")}
 	// Still one device: no sample has mentioned B, so only the timer can save us.
-	if got := ids(mustCollect(t, feed, ctx, t0.Add(5*time.Second))); len(got) != 1 {
+	if got := ids(mustCollect(ctx, t, feed, t0.Add(5*time.Second))); len(got) != 1 {
 		t.Fatalf("before the interval: %v, want [A]", got)
 	}
 	f.devs = []models.GPUStatic{dev("A"), dev("B")}
-	if got := ids(mustCollect(t, feed, ctx, t0.Add(31*time.Second))); len(got) != 2 {
+	if got := ids(mustCollect(ctx, t, feed, t0.Add(31*time.Second))); len(got) != 2 {
 		t.Fatalf("after the interval: %v, want [A B]", got)
 	}
 }
 
-func mustCollect(t *testing.T, f *gpu.Feed, ctx context.Context, now time.Time) []models.GPUSnapshot {
+func mustCollect(ctx context.Context, t *testing.T, f *gpu.Feed, now time.Time) []models.GPUSnapshot {
 	t.Helper()
 	snaps, err := f.Collect(ctx, now)
 	if err != nil {

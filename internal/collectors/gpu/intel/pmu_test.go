@@ -55,31 +55,38 @@ func TestDiscoverGTs(t *testing.T) {
 	}
 }
 
-// fakePMUSysfs writes a minimal xe PMU tree under a temp sysRoot.
-func fakePMUSysfs(t *testing.T, pdev string) string {
+// fakePMUSysfs writes a minimal xe PMU tree under a temp sysRoot for 0000:43:00.0.
+func fakePMUSysfs(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	dir := filepath.Join(root, "bus/event_source/devices", pmuDirName(pdev))
+	dir := filepath.Join(root, "bus", "event_source", "devices", pmuDirName("0000:43:00.0"))
 	if err := os.MkdirAll(filepath.Join(dir, "events"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	os.WriteFile(filepath.Join(dir, "type"), []byte("22\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "events/engine-active-ticks"), []byte("event=0x02\n"), 0o644)
-	os.WriteFile(filepath.Join(dir, "events/engine-total-ticks"), []byte("event=0x03\n"), 0o644)
+	for rel, body := range map[string]string{
+		"type":                       "22\n",
+		"events/engine-active-ticks": "event=0x02\n",
+		"events/engine-total-ticks":  "event=0x03\n",
+	} {
+		parts := append([]string{dir}, strings.Split(rel, "/")...)
+		if err := os.WriteFile(filepath.Join(parts...), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
 	return root
 }
 
 // mockPerf installs a perf mock: open hands out sequential fds starting at 100
 // and records the attrs; read replays a per-fd counter sequence. It returns the
 // recorded attrs and a restore func.
-func mockPerf(t *testing.T, seqs map[int][]uint64) (*[]unix.PerfEventAttr, func()) {
+func mockPerf(t *testing.T, seqs map[int][]uint64) (recorded *[]unix.PerfEventAttr, restore func()) {
 	t.Helper()
 	orig := perf
 	var attrs []unix.PerfEventAttr
 	nextFD := 100
 	idx := map[int]int{}
 	perf = perfAPI{
-		open: func(a *unix.PerfEventAttr, pid, cpu, group, flags int) (int, error) {
+		open: func(a *unix.PerfEventAttr, _, _, _, _ int) (int, error) {
 			attrs = append(attrs, *a)
 			fd := nextFD
 			nextFD++
@@ -102,7 +109,7 @@ func mockPerf(t *testing.T, seqs map[int][]uint64) (*[]unix.PerfEventAttr, func(
 
 func TestPMUBusyDelta(t *testing.T) {
 	const pdev = "0000:43:00.0"
-	root := fakePMUSysfs(t, pdev)
+	root := fakePMUSysfs(t)
 	devDir := t.TempDir() // no tile/gt layout -> single GT0
 	// fds: 100 rcs-active, 101 rcs-total, 102 ccs-active, 103 ccs-total.
 	// rcs: Δ500/Δ1000 = 50%; ccs: Δ200/Δ1000 = 20%; sum = 70%.
@@ -138,7 +145,7 @@ func TestPMUBusyDelta(t *testing.T) {
 
 func TestPMUBusyDualGT(t *testing.T) {
 	const pdev = "0000:43:00.0"
-	root := fakePMUSysfs(t, pdev)
+	root := fakePMUSysfs(t)
 	devDir := t.TempDir()
 	for _, g := range []string{"tile0/gt0", "tile0/gt1"} {
 		if err := os.MkdirAll(filepath.Join(devDir, g), 0o755); err != nil {
@@ -173,7 +180,7 @@ func TestPMUBusyDualGT(t *testing.T) {
 
 func TestPMUBusyClamped(t *testing.T) {
 	const pdev = "0000:43:00.0"
-	root := fakePMUSysfs(t, pdev)
+	root := fakePMUSysfs(t)
 	devDir := t.TempDir()
 	// rcs 80% + ccs 70% = 150% -> clamped to 100.
 	seqs := map[int][]uint64{
@@ -192,7 +199,7 @@ func TestPMUBusyClamped(t *testing.T) {
 
 func TestPMUBusyPermissionDenied(t *testing.T) {
 	const pdev = "0000:43:00.0"
-	root := fakePMUSysfs(t, pdev)
+	root := fakePMUSysfs(t)
 	devDir := t.TempDir()
 	orig := perf
 	perf = perfAPI{
@@ -230,7 +237,7 @@ func TestPMUBusyNoPMUSilent(t *testing.T) {
 
 func TestPMUBusyCounterRegressionRebases(t *testing.T) {
 	const pdev = "0000:43:00.0"
-	root := fakePMUSysfs(t, pdev)
+	root := fakePMUSysfs(t)
 	devDir := t.TempDir()
 	// rcs total regresses on the second sample (10000 -> 9000): skip, rebase;
 	// third sample resumes normally.

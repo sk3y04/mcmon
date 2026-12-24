@@ -58,6 +58,7 @@ func New(o Options) *Collector {
 		speeds: map[string]models.Opt[uint64]{}}
 }
 
+// Name implements collectors.Collector.
 func (*Collector) Name() string { return "network" }
 
 // interfaceAddrs returns the sorted addresses of one interface.
@@ -94,7 +95,7 @@ func (c *Collector) warn(format string, args ...any) {
 
 // Collect implements collectors.Collector.
 func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.NetSnapshot, error) {
-	dir := filepath.Join(c.sysRoot, "class/net")
+	dir := filepath.Join(c.sysRoot, "class", "net")
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		c.warn("network: %s: %v", dir, err)

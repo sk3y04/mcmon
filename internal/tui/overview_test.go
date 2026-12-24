@@ -431,7 +431,7 @@ func tallOverview(t *testing.T, w, h int) Model {
 	m.cpu.LogicalCPUs = 32
 	// A real machine has hundreds of processes; give the cards a realistic
 	// tail so the fill test is not limited by the five-process fixture.
-	for i := 0; i < 20; i++ {
+	for i := range 20 {
 		pid := uint32(500 + i)
 		m.table.Procs[pid] = &models.Process{
 			PID: pid, Parent: 1, Name: fmt.Sprintf("worker-%02d", i),
@@ -539,7 +539,7 @@ func TestOverviewGolden(t *testing.T) {
 			m = overviewOf(t, size.w, size.h)
 		}
 		name := fmt.Sprintf("performance_overview_%dx%d.txt", size.w, size.h)
-		path := filepath.Join("testdata/golden", name)
+		path := filepath.Join("testdata", "golden", name)
 		got := m.render()
 		if os.Getenv("UPDATE_GOLDEN") == "1" {
 			if err := os.WriteFile(path, []byte(got), 0o644); err != nil {

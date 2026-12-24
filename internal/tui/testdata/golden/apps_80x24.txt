@@ -1,7 +1,9 @@
- 1 Performance  2 Apps  3 Processes  4 Services       testhost  up 3d 4h 5m  1s 
-  Name                           PIDs  CPU %    Memory     Disk  GPU %   GPU Mem
-  Foot                              1    0.5  80.0 MiB    0 B/s    0.0       0 B
-  GNOME Shell                       2    5.0 350.0 MiB    0 B/s   22.0   2.0 GiB
+ 1 Performance  [2 Apps]  3 Processes  4 Services   testhost · up 3d 4h 5m · 1s 
+  Apps (2)                                                                1–2/2 
+  Name ▲                         PIDs  CPU %    Memory     Disk  GPU %   GPU Mem
+────────────────────────────────────────────────────────────────────────────────
+  ▸ Foot                            1    0.5  80.0 MiB    0 B/s    0.0       0 B
+  ▸ GNOME Shell                     2    5.0 350.0 MiB    0 B/s   22.0   2.0 GiB
 
 
 
@@ -19,6 +21,4 @@
 
 
 
-
-
-1-4 tabs · enter expand · s sort · S reverse · x TERM · X KILL · / filter · ? h…
+1-4 tabs · enter expand · s/S sort · x/X signal · / filter · p pause · ? help ·…

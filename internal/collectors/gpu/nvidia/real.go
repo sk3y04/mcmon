@@ -132,7 +132,7 @@ func (d realDevice) PCIe() (curGen, curWidth, maxGen, maxWidth int, r ret) {
 	if ret(rr) != retOK {
 		return 0, 0, 0, 0, ret(rr)
 	}
-	return int(cg), int(cw), int(mg), int(mw), retOK
+	return cg, cw, mg, mw, retOK
 }
 
 func (d realDevice) PCIeThroughput() (rx, tx uint32, r ret) {

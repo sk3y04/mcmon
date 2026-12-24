@@ -38,22 +38,27 @@ type palette struct {
 	cyan    lipgloss.Style
 	border  lipgloss.Style
 	heading lipgloss.Style
+	badge   lipgloss.Style
 
 	procStylesCache map[procStylesKey][]lipgloss.Style
 	appStylesCache  map[appStylesKey][]lipgloss.Style
 	svcStylesCache  map[svcStylesKey][]lipgloss.Style
 }
 
+type accentSet struct {
+	red, green, yellow, blue, magenta, cyan string
+}
+
 // accentColors returns the six severity accents. The default palette uses
 // muted xterm 256-colour indexes so a monochrome ANSI palette cannot wash the
 // semantics out without turning the UI into neon; MCMON_COLOR=theme|ansi|16
 // restores theme-adaptive ANSI 0-15 accents.
-func accentColors() (red, green, yellow, blue, magenta, cyan string) {
+func accentColors() accentSet {
 	switch strings.ToLower(os.Getenv("MCMON_COLOR")) {
 	case "theme", "ansi", "16":
-		return "1", "2", "3", "4", "5", "6"
+		return accentSet{red: "1", green: "2", yellow: "3", blue: "4", magenta: "5", cyan: "6"}
 	default:
-		return "167", "71", "179", "67", "132", "72"
+		return accentSet{red: "167", green: "71", yellow: "179", blue: "67", magenta: "132", cyan: "72"}
 	}
 }
 
@@ -74,9 +79,10 @@ func newPalette() palette {
 		caches.sel, caches.dim, caches.label, caches.banner = base, base, base, base
 		caches.green, caches.yellow, caches.red, caches.blue = base, base, base, base
 		caches.magenta, caches.cyan, caches.border, caches.heading = base, base, base, base
+		caches.badge = base
 		return caches
 	}
-	red, green, yellow, blue, magenta, cyan := accentColors()
+	acc := accentColors()
 	caches.value = base
 	// Headings and the active pane title use the default foreground so they
 	// stay legible on light and dark themes alike.
@@ -86,15 +92,16 @@ func newPalette() palette {
 	caches.sel = base.Reverse(true)
 	caches.dim = base.Foreground(lipgloss.Color("8"))
 	caches.label = base.Foreground(lipgloss.Color("8"))
-	caches.banner = base.Bold(true).Foreground(lipgloss.Color(yellow))
-	caches.green = base.Foreground(lipgloss.Color(green))
-	caches.yellow = base.Foreground(lipgloss.Color(yellow))
-	caches.red = base.Foreground(lipgloss.Color(red))
-	caches.blue = base.Foreground(lipgloss.Color(blue))
-	caches.magenta = base.Foreground(lipgloss.Color(magenta))
-	caches.cyan = base.Foreground(lipgloss.Color(cyan))
+	caches.banner = base.Bold(true).Foreground(lipgloss.Color(acc.yellow))
+	caches.green = base.Foreground(lipgloss.Color(acc.green))
+	caches.yellow = base.Foreground(lipgloss.Color(acc.yellow))
+	caches.red = base.Foreground(lipgloss.Color(acc.red))
+	caches.blue = base.Foreground(lipgloss.Color(acc.blue))
+	caches.magenta = base.Foreground(lipgloss.Color(acc.magenta))
+	caches.cyan = base.Foreground(lipgloss.Color(acc.cyan))
 	caches.border = base.Foreground(lipgloss.Color("8"))
 	caches.heading = base.Bold(true)
+	caches.badge = base.Bold(true).Foreground(lipgloss.Color(acc.yellow))
 	return caches
 }
 
@@ -239,7 +246,7 @@ func (p palette) categoryStyle(kind string) lipgloss.Style {
 
 // spark renders a sparkline tinted by category, falling back to muted gray
 // when the series is empty or completely flat.
-func (p palette) spark(vals []float64, width int, max float64, kind string) string {
+func (p palette) spark(vals []float64, width int, ceilVal float64, kind string) string {
 	if width <= 0 {
 		return ""
 	}
@@ -254,7 +261,7 @@ func (p palette) spark(vals []float64, width int, max float64, kind string) stri
 	if flat {
 		style = p.dim
 	}
-	return style.Render(Spark(vals, width, max))
+	return style.Render(Spark(vals, width, ceilVal))
 }
 
 // kv renders a grey label and a default-foreground value.

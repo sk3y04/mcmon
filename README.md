@@ -9,7 +9,7 @@ scripts and dashboards.
 [![Go 1.27+](https://img.shields.io/badge/go-1.27%2B-00ADD8.svg)](go.mod)
 
 ```
- 1 Performance: Overview  2 Apps  3 Processes  4 Services                                     testhost  up 3d 4h 5m  1s 
+ [1 Performance: Overview]  2 Apps  3 Processes  4 Services                                  testhost · up 3d 4h 5m · 1s 
 ╭─ ▸ CPU  AMD Ryzen 9 7950X ───────────────────────────────╮ ╭─ Memory ────────────────────────────────────────────────╮
 │util       37.5 %  ███████████████░░░░░░░░░░░░░░░░░░░░░░░░│ │used      24.0 GiB / 64.0 GiB  37.5 %                    │
 │spark                       ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄│ │█████████████████████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│
@@ -36,7 +36,7 @@ scripts and dashboards.
 │spark                       ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃│ │spark                      ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│
 │vram      2.0 GiB / 24.0 GiB  8.3 %                       │ │vram      30.0 MiB / 24.0 GiB  0.1 %                     │
 │█████░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│ │░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░░│
-│ 40.0 °C · 36.0/350.0 W · 210 MHz                         │ │ 62.0 °C · 39.6/200.0 W · 1200 MHz · 988 rpm             │
+│sensors   40.0 °C · 36.0/350.0 W · 210 MHz                │ │sensors   62.0 °C · 39.6/200.0 W · 1200 MHz · 988 rpm    │
 │vram hist                   ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂│ │vram hist                  ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│
 │enc/dec   0.0 / 0.0 %                                     │ │                                                         │
 │top processes                                             │ │                                                         │
@@ -98,7 +98,7 @@ checked against real hardware and what was not.
 git clone https://github.com/sk3y04/mcmon
 cd mcmon
 make build          # -> ./mcmon
-make gate           # gofmt, vet, both builds, test -race, optional NVML start
+make check          # gofmt -s, goimports, vet, golangci-lint, both builds, test -race, optional NVML start
 ```
 
 Or install the command directly:
@@ -126,7 +126,10 @@ sudo setcap cap_perfmon+ep ./mcmon   # or: make cap  (uses doas by default, PRIV
 ```
 
 Without the capability mcmon still reports Intel GPUs, degrading to the
-unprivileged fdinfo sum with a one-time warning.
+unprivileged fdinfo sum. When another user owns a DRM client (for example a
+root-run model server), a persistent banner marks per-process attribution as
+limited: that work cannot be read from `/proc`, so utilisation derived from it
+under-reports.
 
 ## Usage
 
@@ -154,7 +157,8 @@ Tabs are `1` Performance, `2` Apps, `3` Processes, `4` Services.
 | `z` / `i` | toggle ZFS rows / hide idle devices |
 | `x` / `X` | SIGTERM / SIGKILL the selected process or app (confirmation; PID reuse is guarded) |
 | `u` `d` `r` `e` `D` | service start/stop/restart/enable/disable |
-| `?` | toggle the full key line |
+| `p` | pause / resume live updates |
+| `?` | toggle the keybindings help overlay |
 | `q`, `ctrl+c` | quit |
 
 Flags:
@@ -230,7 +234,7 @@ snapshot, which is what makes the golden-frame tests possible.
 ## Testing
 
 ```sh
-make gate                                   # the full suite used by CI
+make check                                  # the full verification suite (alias: make gate)
 go test -race ./...                         # tests only
 UPDATE_GOLDEN=1 go test ./internal/tui      # regenerate golden frames
 ./scripts/cpu-budget.sh                     # measure mcmon's own CPU cost

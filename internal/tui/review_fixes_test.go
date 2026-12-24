@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -37,7 +38,7 @@ func TestProcRowKeyCarriesStartTicks(t *testing.T) {
 func TestKillRefusesReusedPID(t *testing.T) {
 	m := newTestModel(t, 120, 40)
 	var killed []uint32
-	m.opts.Actions.Kill = func(pid uint32, sig string, ticks uint64) error {
+	m.opts.Actions.Kill = func(pid uint32, _ string, _ uint64) error {
 		killed = append(killed, pid)
 		return nil
 	}
@@ -68,7 +69,7 @@ func TestKillRefusesReusedPID(t *testing.T) {
 func TestKillAppSkipsReusedPrimaries(t *testing.T) {
 	m := newTestModel(t, 120, 40)
 	var killed []uint32
-	m.opts.Actions.Kill = func(pid uint32, sig string, ticks uint64) error {
+	m.opts.Actions.Kill = func(pid uint32, _ string, _ uint64) error {
 		killed = append(killed, pid)
 		return nil
 	}
@@ -106,8 +107,6 @@ func TestCycleInProcessGraphTerminates(t *testing.T) {
 	_ = m.procRows() // must terminate
 	m.procs.flat = false
 	_ = m.procRows() // tree walk must terminate too
-	_ = m.descendants(1)
-	_ = m.descendants(10)
 }
 
 // TestServicesSortByUsage is the regression test for the dead sort columns:
@@ -175,5 +174,150 @@ func TestRestrictedDomainNotice(t *testing.T) {
 	bare.width, bare.height = 120, 40
 	if strings.Contains(bare.renderProcesses(), "disabled") {
 		t.Fatal("feed-less test model must not report disabled domains")
+	}
+}
+
+func TestPauseFreezesDisplayUpdates(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "p")
+	if !m.paused {
+		t.Fatal("p must pause updates")
+	}
+	if !strings.Contains(m.renderHeader(), "PAUSED") {
+		t.Fatalf("header missing PAUSED badge: %q", m.renderHeader())
+	}
+	cpu := m.cpu
+	cpu.UtilizationPct = 99.0
+	next, _ := m.Update(CPUMsg{Snap: cpu, At: time.Now()})
+	m = next.(Model)
+	if m.cpu.UtilizationPct != 37.5 {
+		t.Fatalf("paused model applied CPU update: %v", m.cpu.UtilizationPct)
+	}
+	m = press(t, m, "p")
+	if m.paused {
+		t.Fatal("second p must resume updates")
+	}
+	next, _ = m.Update(CPUMsg{Snap: cpu, At: time.Now()})
+	m = next.(Model)
+	if m.cpu.UtilizationPct != 99.0 {
+		t.Fatalf("resumed model ignored CPU update: %v", m.cpu.UtilizationPct)
+	}
+}
+
+func TestFilterSupportsSpaceCtrlUAndCtrlW(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "2") // Apps tab (has "GNOME Shell")
+	m = press(t, m, "/")
+	for _, k := range []string{"g", "n", "o", "m", "e", "space", "s", "h"} {
+		m = press(t, m, k)
+	}
+	if m.filter != "gnome sh" {
+		t.Fatalf("filter = %q, want %q", m.filter, "gnome sh")
+	}
+	if got := len(m.appRows()); got != 1 {
+		t.Fatalf("space filter matched %d rows, want 1", got)
+	}
+	m = press(t, m, "ctrl+w")
+	if m.filter != "gnome " {
+		t.Fatalf("after ctrl+w filter = %q, want %q", m.filter, "gnome ")
+	}
+	m = press(t, m, "ctrl+u")
+	if m.filter != "" {
+		t.Fatalf("after ctrl+u filter = %q, want empty", m.filter)
+	}
+}
+
+func TestHelpOverlayOpensAndCloses(t *testing.T) {
+	m := newTestModel(t, 100, 35)
+	m = press(t, m, "?")
+	if !m.showHelp {
+		t.Fatal("? must open help overlay")
+	}
+	out := m.render()
+	for _, want := range []string{"Keybindings", "Navigation", "Performance", "Apps & Processes", "Services", "pause"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("help overlay missing %q:\n%s", want, out)
+		}
+	}
+	m = press(t, m, "esc")
+	if m.showHelp {
+		t.Fatal("esc must close help overlay")
+	}
+}
+
+func TestAppsExpandedChildEnterAndSignal(t *testing.T) {
+	var got []string
+	m := newTestModel(t, 120, 40)
+	m.opts.Actions.Kill = func(pid uint32, sig string, _ uint64) error {
+		got = append(got, fmt.Sprintf("%d:%s", pid, sig))
+		return nil
+	}
+	m = press(t, m, "2")
+	m.apps.selKey = "org.gnome.Shell"
+	m = press(t, m, "enter") // expand
+	if !m.apps.expanded["org.gnome.Shell"] {
+		t.Fatal("enter did not expand app")
+	}
+	m = press(t, m, "j") // move to expanded primary child PID 10
+	if m.apps.selKey != "app:org.gnome.Shell:10" {
+		t.Fatalf("selKey = %q, want expanded child", m.apps.selKey)
+	}
+	m = press(t, m, "x")
+	if m.confirm == nil || !strings.Contains(m.confirm.question, "pid 10") {
+		t.Fatalf("child signal confirm = %+v", m.confirm)
+	}
+	next, cmd := m.handleKeyString("y")
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatal("child kill produced no cmd")
+	}
+	cmd()
+	if len(got) != 1 || got[0] != "10:TERM" {
+		t.Fatalf("killed = %v, want [10:TERM]", got)
+	}
+	m = press(t, m, "enter") // collapse parent from child row
+	if m.apps.expanded["org.gnome.Shell"] || m.apps.selKey != "org.gnome.Shell" {
+		t.Fatalf("enter on child did not collapse parent: expanded=%v sel=%q", m.apps.expanded, m.apps.selKey)
+	}
+}
+
+func TestGPUBannerPreservesBottomPaneBorder(t *testing.T) {
+	for _, overview := range []bool{false, true} {
+		m := newTestModel(t, 120, 40)
+		m.overview = overview
+		next, _ := m.Update(GPUMsg{Snap: []models.GPUSnapshot{{
+			Static:             models.GPUStatic{ID: "0000:43:00.0", Vendor: models.VendorIntel, Name: "Arc"},
+			Dynamic:            models.GPUDynamic{UtilizationPct: models.Some(5.0), UtilizationSrc: "process_sum"},
+			AttributionLimited: true,
+		}}, At: time.Now()})
+		m = next.(Model)
+		lines := strings.Split(m.render(), "\n")
+		if len(lines) != 40 {
+			t.Fatalf("overview=%v: %d lines, want 40", overview, len(lines))
+		}
+		// Line 38 (just above the footer) must still be the pane/card bottom border.
+		if !strings.Contains(lines[38], "╰") {
+			t.Fatalf("overview=%v: bottom border clipped by GPU banner:\n%s", overview, lines[38])
+		}
+	}
+}
+
+func TestAllTableColumnsSortableAndShownInHeader(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	m = press(t, m, "2") // Apps: 7 sortable columns
+	seenCols := map[int]bool{m.apps.sortCol: true}
+	for range appSortCols {
+		m = press(t, m, "s")
+		seenCols[m.apps.sortCol] = true
+	}
+	if len(seenCols) != appSortCols {
+		t.Fatalf("apps cycled %d sort cols, want %d", len(seenCols), appSortCols)
+	}
+	if !strings.Contains(m.renderApps(), "▲") {
+		t.Fatalf("apps header missing sort arrow:\n%s", m.renderApps())
+	}
+	m = press(t, m, "S")
+	if !strings.Contains(m.renderApps(), "▼") {
+		t.Fatalf("apps header missing reversed sort arrow:\n%s", m.renderApps())
 	}
 }

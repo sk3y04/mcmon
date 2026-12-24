@@ -53,7 +53,7 @@ func parseCPUInfo(b []byte) cpuInfo {
 				ci.hasBogo = true
 			}
 		case "flags", "Features":
-			for _, f := range bytes.Fields([]byte(val)) {
+			for f := range bytes.FieldsSeq([]byte(val)) {
 				ci.flags[string(f)] = true
 			}
 		}

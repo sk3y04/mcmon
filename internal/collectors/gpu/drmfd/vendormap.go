@@ -7,7 +7,7 @@ import "github.com/sk3y04/mcmon/internal/models"
 
 func some(v float64) models.Opt[float64] { return models.Some(v) }
 
-// MapAMD: amdgpu fdinfo (nanosecond engines).
+// MapAMD converts an amdgpu fdinfo result (nanosecond engines) into GPUProcessUsage.
 func MapAMD(r Record, res Result, integrated bool) models.GPUProcessUsage {
 	u := models.GPUProcessUsage{Valid: res.Valid}
 	mem := r.Mem["drm-memory-vram"]
@@ -31,7 +31,7 @@ func MapAMD(r Record, res Result, integrated bool) models.GPUProcessUsage {
 	return u
 }
 
-// MapI915: i915 fdinfo (nanosecond engines, one video class for enc+dec).
+// MapI915 converts an i915 fdinfo result (nanosecond engines, shared video class) into GPUProcessUsage.
 func MapI915(r Record, res Result, integrated bool) models.GPUProcessUsage {
 	u := models.GPUProcessUsage{Valid: res.Valid}
 	if m, ok := r.Mem["drm-total-local0"]; ok && !integrated {
@@ -54,7 +54,7 @@ func MapI915(r Record, res Result, integrated bool) models.GPUProcessUsage {
 	return u
 }
 
-// MapXe: xe fdinfo (cycle counters; capacity-aware).
+// MapXe converts a capacity-aware xe fdinfo result into GPUProcessUsage.
 func MapXe(r Record, res Result, integrated bool) models.GPUProcessUsage {
 	u := models.GPUProcessUsage{Valid: res.Valid}
 	if m, ok := r.Mem["drm-total-vram0"]; ok && !integrated {

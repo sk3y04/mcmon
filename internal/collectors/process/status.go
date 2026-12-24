@@ -88,7 +88,7 @@ func parseStatm(b []byte, pageSize uint64) uint64 {
 func splitLines(b []byte) [][]byte {
 	var out [][]byte
 	start := 0
-	for i := 0; i < len(b); i++ {
+	for i := range b {
 		if b[i] == '\n' {
 			out = append(out, b[start:i])
 			start = i + 1

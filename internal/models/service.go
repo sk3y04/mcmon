@@ -3,6 +3,7 @@ package models
 // ServiceScope says which D-Bus instance owns the unit.
 type ServiceScope string
 
+// ServiceScope values for system and user D-Bus managers.
 const (
 	ScopeSystem ServiceScope = "system"
 	ScopeUser   ServiceScope = "user"

@@ -5,6 +5,7 @@ import "time"
 // ProcState is the /proc/<pid>/stat state letter, decoded.
 type ProcState string
 
+// Decoded Linux /proc/<pid>/stat process states.
 const (
 	StateRunning   ProcState = "running"
 	StateSleeping  ProcState = "sleeping"

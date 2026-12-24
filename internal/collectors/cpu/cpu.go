@@ -200,7 +200,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 	}
 	s.Processes, s.Threads = c.procs, c.threads
 	// /proc/sys/fs/file-nr: "<allocated>	<free>	<max>".
-	if v, ok := readFirstUint(filepath.Join(c.procRoot, "sys/fs/file-nr")); ok {
+	if v, ok := readFirstUint(filepath.Join(c.procRoot, "sys", "fs", "file-nr")); ok {
 		s.Handles = models.Some(v)
 	}
 	s.UptimeSeconds = c.uptime()

@@ -2,11 +2,14 @@ package drmfd
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -55,10 +58,7 @@ func NewSweeper(o SweeperOptions) *Sweeper {
 	}
 	w := o.Workers
 	if w <= 0 {
-		w = runtime.GOMAXPROCS(0)
-		if w > 4 {
-			w = 4
-		}
+		w = min(runtime.GOMAXPROCS(0), 4)
 	}
 	if w < 1 {
 		w = 1
@@ -99,7 +99,7 @@ type sweepResult struct {
 }
 
 // Sweep implements the walk of spec 1.6.1.
-func (s *Sweeper) Sweep(ctx context.Context, now time.Time) ([]Item, error) {
+func (s *Sweeper) Sweep(ctx context.Context, _ time.Time) ([]Item, error) {
 	pids, err := s.pids()
 	if err != nil {
 		return nil, err
@@ -108,16 +108,10 @@ func (s *Sweeper) Sweep(ctx context.Context, now time.Time) ([]Item, error) {
 	full := s.sweeps == 1 || s.RescanIdle <= 1 || s.sweeps%s.RescanIdle == 0
 
 	// Split the PID list into contiguous shards, one per worker.
-	workers := s.Workers
-	if workers > len(pids) {
-		workers = len(pids)
-	}
-	if workers < 1 {
-		workers = 1
-	}
+	workers := max(min(s.Workers, len(pids)), 1)
 	results := make([]sweepResult, workers)
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		lo := w * len(pids) / workers
 		hi := (w + 1) * len(pids) / workers
 		wg.Add(1)
@@ -135,12 +129,8 @@ func (s *Sweeper) Sweep(ctx context.Context, now time.Time) ([]Item, error) {
 	nEACC := 0
 	for _, r := range results {
 		out = append(out, r.items...)
-		for p, v := range r.had {
-			had[p] = v
-		}
-		for p, v := range r.denied {
-			denied[p] = v
-		}
+		maps.Copy(had, r.had)
+		maps.Copy(denied, r.denied)
 		nEACC += r.nEACC
 		for _, w := range r.warns {
 			reasons[w]++
@@ -181,7 +171,7 @@ func (s *Sweeper) pids() ([]uint32, error) {
 		}
 		out = append(out, uint32(v))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -274,12 +264,12 @@ func (s *Sweeper) readFdinfo(pid uint32, fd string, buf []byte) (Record, bool) {
 	if err != nil {
 		return Record{}, false
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	n, err := f.Read(buf)
 	if n <= 0 {
 		return Record{}, false
 	}
-	if err == io.EOF || err == nil && n < len(buf) {
+	if errors.Is(err, io.EOF) || err == nil && n < len(buf) {
 		return Parse(buf[:n])
 	}
 	// The buffer filled up: read the rest instead of truncating the record.
@@ -309,7 +299,7 @@ func isDRMChar(st os.FileInfo) bool {
 		return false
 	}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok {
-		return major(uint64(sys.Rdev)) == 226
+		return major(sys.Rdev) == 226
 	}
 	return false
 }
@@ -319,7 +309,8 @@ func major(rdev uint64) uint32 {
 }
 
 func pathErrReason(err error) string {
-	if pe, ok := err.(*os.PathError); ok {
+	pe := &os.PathError{}
+	if errors.As(err, &pe) {
 		return pe.Err.Error()
 	}
 	return err.Error()

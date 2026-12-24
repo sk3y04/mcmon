@@ -4,20 +4,23 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	tea "charm.land/bubbletea/v2"
 
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
-// handleKey implements every binding of spec Phase 6.
 func (m Model) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
-	return m.handleKeyString(msg.String())
+	return m.handleKeyInput(msg.String(), msg.Text)
 }
 
-// handleKeyString is the testable core of the key handling.
 func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
+	return m.handleKeyInput(key, "")
+}
 
+func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 	if m.confirm != nil {
 		switch key {
 		case "y":
@@ -26,27 +29,22 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 			return m.runConfirmed(cf)
 		case "n", "esc":
 			m.confirm = nil
-			m.status = "cancelled"
+			m.setStatus("cancelled")
 		}
 		return m, nil
 	}
 
 	if m.filtering {
+		return m.handleFilterKey(key, text), nil
+	}
+
+	if m.showHelp {
 		switch key {
-		case "esc":
-			m.filtering, m.filter = false, ""
-		case "enter":
-			m.filtering = false
-		case "backspace":
-			if len(m.filter) > 0 {
-				m.filter = m.filter[:len(m.filter)-1]
-			}
-		default:
-			if len(key) == 1 && key[0] >= 0x20 && key[0] < 0x7f {
-				m.filter += key
-			}
+		case "?", "esc":
+			m.showHelp = false
+		case "q", "ctrl+c":
+			return m, tea.Quit
 		}
-		m.clampSelection()
 		return m, nil
 	}
 
@@ -54,7 +52,14 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 	case "q", "ctrl+c":
 		return m, tea.Quit
 	case "?":
-		m.showHelp = !m.showHelp
+		m.showHelp = true
+	case "p":
+		m.paused = !m.paused
+		if m.paused {
+			m.setStatus("updates paused (press p to resume)")
+		} else {
+			m.setStatus("updates resumed")
+		}
 	case "1", "2", "3", "4":
 		m.setTab(int(key[0] - '1'))
 		m.clampSelection()
@@ -104,18 +109,22 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 		}
 		m.moveSelection(1 << 20)
 	case "/":
-		m.filtering, m.filter = true, ""
+		m.filtering = true
 	case "esc":
 		m.filter = ""
 		m.drawer = nil
 		m.status = ""
 		m.clampSelection()
 	case "s":
-		m.nextSort()
-		m.clampSelection()
+		if m.tab != tabPerformance {
+			m.nextSort()
+			m.clampSelection()
+		}
 	case "S":
-		st := m.state()
-		st.reverse = !st.reverse
+		if m.tab != tabPerformance {
+			st := m.state()
+			st.reverse = !st.reverse
+		}
 	case "t":
 		if m.tab == tabProcesses {
 			m.procs.flat = !m.procs.flat
@@ -168,23 +177,62 @@ func (m Model) handleKeyString(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// handleEnter expands an app or opens a service drawer. The Processes tab has
-// no enter action in the spec: the tree always lists every process, and `t`
-// toggles the flat view.
+func (m Model) handleFilterKey(key, text string) Model {
+	switch key {
+	case "esc":
+		m.filtering, m.filter = false, ""
+	case "enter":
+		m.filtering = false
+	case "ctrl+u":
+		m.filter = ""
+	case "ctrl+w":
+		m.filter = trimLastWord(m.filter)
+	case "backspace":
+		if m.filter != "" {
+			_, size := utf8.DecodeLastRuneInString(m.filter)
+			m.filter = m.filter[:len(m.filter)-size]
+		}
+	case "space":
+		m.filter += " "
+	default:
+		switch {
+		case text != "":
+			m.filter += text
+		case utf8.RuneCountInString(key) == 1:
+			r, _ := utf8.DecodeRuneInString(key)
+			if unicode.IsPrint(r) {
+				m.filter += key
+			}
+		}
+	}
+	m.clampSelection()
+	return m
+}
+
+func trimLastWord(s string) string {
+	s = strings.TrimRight(s, " ")
+	if i := strings.LastIndexByte(s, ' '); i >= 0 {
+		return s[:i+1]
+	}
+	return ""
+}
+
 func (m Model) handleEnter() (tea.Model, tea.Cmd) {
-	// In the Overview, enter leaves the grid and opens the focused card's
-	// device in the full Detail inspector.
 	if m.overviewOn() {
 		return m.overviewSelectDetail()
 	}
 	switch m.tab {
 	case tabPerformance:
-		// The virtual/container summary row is the only expandable row in the
-		// list; enter (or space, or v) toggles it.
 		return m.toggleVirtual(), nil
 	case tabApps:
 		r, ok := m.selectedRow()
 		if !ok {
+			return m, nil
+		}
+		if appID, _, isChild := parseAppChildKey(r.key); isChild {
+			delete(m.apps.expanded, appID)
+			m.apps.selKey = appID
+			m.expandedVer++
 			return m, nil
 		}
 		m.apps.expanded[r.key] = !m.apps.expanded[r.key]
@@ -199,6 +247,10 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 		if !ok {
 			return m, nil
 		}
+		if m.drawer != nil && m.drawer.name == svc.Name {
+			m.drawer = nil
+			return m, nil
+		}
 		m.drawer = &drawerState{name: svc.Name}
 		if m.opts.Actions.Logs == nil {
 			m.drawer.err = fmt.Errorf("logs unavailable")
@@ -210,17 +262,31 @@ func (m Model) handleEnter() (tea.Model, tea.Cmd) {
 			return LogsMsg{Name: svc.Name, Lines: lines, Err: err}
 		}
 	case tabProcesses:
-		// No enter action on the Processes tab (spec Phase 6): the tree is
-		// always fully expanded; `t` toggles flat, `m` toggles merged stats.
+		// Processes tree is always expanded; t toggles flat and m toggles merged stats.
 		return m, nil
 	}
 	return m, nil
 }
 
-// handleSignal asks for confirmation before sending SIGTERM/SIGKILL. The
-// starttime of every targeted PID is captured NOW; runConfirmed and the Kill
-// action both re-verify it, so a PID reused while the question is on screen
-// is never signalled.
+// parseAppChildKey parses an expanded app child row key "app:<id>:<pid>".
+func parseAppChildKey(key string) (appID string, pid uint32, ok bool) {
+	rest, found := strings.CutPrefix(key, "app:")
+	if !found {
+		return "", 0, false
+	}
+	sep := strings.LastIndexByte(rest, ':')
+	if sep <= 0 {
+		return "", 0, false
+	}
+	p, err := parsePID(rest[sep+1:])
+	if err != nil {
+		return "", 0, false
+	}
+	return rest[:sep], p, true
+}
+
+// handleSignal asks for confirmation before sending SIGTERM/SIGKILL. Starttime
+// is captured here and re-verified before signalling to guard against PID reuse.
 func (m Model) handleSignal(key string) (tea.Model, tea.Cmd) {
 	if m.tab != tabApps && m.tab != tabProcesses {
 		return m, nil
@@ -234,6 +300,20 @@ func (m Model) handleSignal(key string) (tea.Model, tea.Cmd) {
 		sig, label = "KILL", "SIGKILL"
 	}
 	if m.tab == tabApps {
+		if _, pid, isChild := parseAppChildKey(r.key); isChild {
+			p := m.table.Procs[pid]
+			if p == nil {
+				return m, nil
+			}
+			m.confirm = &confirmation{
+				question: fmt.Sprintf("%s pid %d (%s)?", label, pid, DisplayName(p)),
+				action:   "kill:" + sig,
+				name:     fmt.Sprintf("%d", pid),
+				pid:      pid,
+				ticks:    map[uint32]uint64{pid: p.StartTicks},
+			}
+			return m, nil
+		}
 		app, ok := m.appByKey(r.key)
 		if !ok {
 			return m, nil
@@ -244,20 +324,38 @@ func (m Model) handleSignal(key string) (tea.Model, tea.Cmd) {
 				ticks[pid] = p.StartTicks
 			}
 		}
-		m.confirm = &confirmation{question: fmt.Sprintf("%s every primary process of %s?", label, r.key),
-			action: "kill-app:" + sig, name: r.key, pid: 0, ticks: ticks}
+		unit := "primary process"
+		if len(app.Primary) != 1 {
+			unit = "primary processes"
+		}
+		m.confirm = &confirmation{
+			question: fmt.Sprintf("%s %s (%d %s)?", label, app.Name, len(app.Primary), unit),
+			action:   "kill-app:" + sig,
+			name:     app.ID,
+			ticks:    ticks,
+		}
 		return m, nil
 	}
 	pid, ticks, err := parseProcKey(r.key)
 	if err != nil {
 		return m, nil
 	}
-	m.confirm = &confirmation{question: fmt.Sprintf("%s pid %d (%s)?", label, pid, r.cells[0]),
-		action: "kill:" + sig, name: r.key, pid: pid, ticks: map[uint32]uint64{pid: ticks}}
+	name := ""
+	if p := m.table.Procs[pid]; p != nil {
+		name = DisplayName(p)
+	} else if len(r.cells) > 0 {
+		name = strings.TrimSpace(r.cells[0])
+	}
+	m.confirm = &confirmation{
+		question: fmt.Sprintf("%s pid %d (%s)?", label, pid, name),
+		action:   "kill:" + sig,
+		name:     r.key,
+		pid:      pid,
+		ticks:    map[uint32]uint64{pid: ticks},
+	}
 	return m, nil
 }
 
-// handleServiceAction asks for confirmation before a unit action.
 func (m Model) handleServiceAction(key string) (tea.Model, tea.Cmd) {
 	r, ok := m.selectedRow()
 	if !ok {
@@ -287,12 +385,7 @@ func (m Model) handleServiceAction(key string) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// runConfirmed executes a confirmed action inside a Cmd. Kill targets are
-// re-checked against the table captured at confirmation time, and the Kill
-// callback re-verifies starttime against live /proc immediately before kill(2).
 func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
-	// Guard the callback this action is about to use: a partial Actions struct
-	// must produce a message, never a nil call inside a Cmd goroutine.
 	switch {
 	case strings.HasPrefix(cf.action, "kill-app:"):
 		sig := strings.TrimPrefix(cf.action, "kill-app:")
@@ -302,19 +395,20 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 		}
 		kill := m.opts.Actions.Kill
 		if kill == nil {
-			m.status = "actions unavailable"
+			m.setStatus("actions unavailable")
 			return m, nil
 		}
 		pids := append([]uint32(nil), app.Primary...)
 		ticks := cf.ticks
 		procs := m.table.Procs
+		appName := app.Name
 		return m, func() tea.Msg {
 			var firstErr error
 			killed := 0
 			for _, pid := range pids {
 				p := procs[pid]
 				if p == nil || p.StartTicks != ticks[pid] {
-					continue // exited or reused since confirmation
+					continue
 				}
 				killed++
 				if err := kill(pid, sig, ticks[pid]); err != nil && firstErr == nil {
@@ -324,19 +418,19 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 			if killed == 0 {
 				firstErr = fmt.Errorf("no primary process still matches; nothing signalled")
 			}
-			return ActionMsg{Verb: "SIG" + sig, Name: cf.name, Err: firstErr}
+			return ActionMsg{Verb: "SIG" + sig, Name: appName, Err: firstErr}
 		}
 	case strings.HasPrefix(cf.action, "kill:"):
 		sig := strings.TrimPrefix(cf.action, "kill:")
 		kill := m.opts.Actions.Kill
 		if kill == nil {
-			m.status = "actions unavailable"
+			m.setStatus("actions unavailable")
 			return m, nil
 		}
 		pid := cf.pid
 		ticks := cf.ticks[pid]
 		if p := m.table.Procs[pid]; p == nil || p.StartTicks != ticks {
-			m.status = fmt.Sprintf("pid %d exited or was reused; not signalling", pid)
+			m.setStatus(fmt.Sprintf("pid %d exited or was reused; not signalling", pid))
 			return m, nil
 		}
 		return m, func() tea.Msg {
@@ -346,7 +440,7 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 		action := strings.TrimPrefix(cf.action, "service:")
 		do := m.opts.Actions.Service
 		if do == nil {
-			m.status = "actions unavailable"
+			m.setStatus("actions unavailable")
 			return m, nil
 		}
 		svc := cf.svc
@@ -357,33 +451,34 @@ func (m Model) runConfirmed(cf *confirmation) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
-// helpLine renders the context-sensitive key hints.
 func (m Model) helpLine() string {
 	if m.showHelp {
-		return "1-4 tabs · j/k move · / filter · s sort · S reverse · t tree/flat · m merged · o overview · x/X signal · u d r e D services · v virtuals · z zfs · i idle · ? close help · q quit"
+		return "? / esc close help · q quit"
 	}
 	switch m.tab {
 	case tabPerformance:
 		if m.overview {
-			return "1-4 tabs · j/k card · enter details · o details · wheel scroll · / filter · ? help · q quit"
+			line := "1-4 tabs · h/j/k/l card · enter details · o details · wheel scroll · p pause · ? help · q quit"
+			if info := m.overviewScrollInfo(); info != "" {
+				return info + " · " + line
+			}
+			return line
 		}
-		return "1-4 tabs · h/l device · j/k · o overview · v virtual · z zfs · i idle · / filter · ? help · q quit"
+		return "1-4 tabs · h/l device · j/k · o overview · v virtual · z zfs · i idle · / filter · p pause · ? help · q quit"
 	case tabApps:
-		return "1-4 tabs · enter expand · s sort · S reverse · x TERM · X KILL · / filter · ? help · q quit"
+		return "1-4 tabs · enter expand · s/S sort · x/X signal · / filter · p pause · ? help · q quit"
 	case tabProcesses:
-		return "1-4 tabs · t flat/tree · m merged · s sort · x TERM · X KILL · / filter · ? help · q quit"
+		return "1-4 tabs · t flat/tree · m merged · s/S sort · x/X signal · / filter · p pause · ? help · q quit"
 	default:
-		return "1-4 tabs · enter logs · u start · d stop · r restart · e enable · D disable · / filter · ? help · q quit"
+		return "1-4 tabs · enter logs · u/d/r/e/D unit · s/S sort · / filter · p pause · ? help · q quit"
 	}
 }
 
-// parsePID parses a decimal PID with a range check (2^32 must be rejected,
-// not truncated).
 func parsePID(s string) (uint32, error) {
-	var v uint64
 	if s == "" {
 		return 0, fmt.Errorf("empty pid")
 	}
+	var v uint64
 	for i := 0; i < len(s); i++ {
 		if s[i] < '0' || s[i] > '9' {
 			return 0, fmt.Errorf("bad pid %q", s)
@@ -396,24 +491,22 @@ func parsePID(s string) (uint32, error) {
 	return uint32(v), nil
 }
 
-// parseProcKey splits a process row key "<pid>:<startticks>" into its parts.
-func parseProcKey(s string) (uint32, uint64, error) {
-	i := strings.IndexByte(s, ':')
-	if i < 0 {
+func parseProcKey(s string) (pid uint32, ticks uint64, err error) {
+	before, after, ok := strings.Cut(s, ":")
+	if !ok {
 		return 0, 0, fmt.Errorf("bad process key %q", s)
 	}
-	pid, err := parsePID(s[:i])
+	pid, err = parsePID(before)
 	if err != nil {
 		return 0, 0, err
 	}
-	ticks, err := strconv.ParseUint(s[i+1:], 10, 64)
+	ticks, err = strconv.ParseUint(after, 10, 64)
 	if err != nil {
 		return 0, 0, fmt.Errorf("bad process key %q", s)
 	}
 	return pid, ticks, nil
 }
 
-// appByKey finds the app row key (<id>) in the current table.
 func (m Model) appByKey(key string) (models.App, bool) {
 	for _, a := range m.table.Apps {
 		if a.ID == key {
@@ -423,7 +516,6 @@ func (m Model) appByKey(key string) (models.App, bool) {
 	return models.App{}, false
 }
 
-// serviceByKey resolves a service row key to the unit.
 func (m Model) serviceByKey(key string) (models.Service, bool) {
 	for _, s := range m.svcs {
 		if fmt.Sprintf("%d", s.ID) == key {

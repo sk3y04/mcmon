@@ -11,6 +11,7 @@ import (
 // Action is a unit control verb.
 type Action string
 
+// Action values accepted by Collector.Do.
 const (
 	ActionStart   Action = "start"
 	ActionStop    Action = "stop"

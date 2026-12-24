@@ -38,12 +38,12 @@ func copyTree(t *testing.T, src string) string {
 	}
 	// Preserve the driver symlinks the copy above dropped as dangling files.
 	for _, d := range []string{"amdgpu", "xe", "i915"} {
-		_ = os.MkdirAll(filepath.Join(dst, "bus/pci/drivers", d), 0o755)
+		_ = os.MkdirAll(filepath.Join(dst, "bus", "pci", "drivers", d), 0o755)
 	}
 	for _, c := range []struct{ card, drv string }{
 		{"card0", "amdgpu"}, {"card1", "xe"}, {"card2", "i915"},
 	} {
-		link := filepath.Join(dst, "class/drm", c.card, "device/driver")
+		link := filepath.Join(dst, "class", "drm", c.card, "device", "driver")
 		_ = os.Remove(link)
 		if err := os.Symlink("../../../../bus/pci/drivers/"+c.drv, link); err != nil {
 			t.Fatal(err)
@@ -115,7 +115,7 @@ func TestDiscoverAndSample(t *testing.T) {
 
 func TestNoHwmonDegrades(t *testing.T) {
 	sys := copyTree(t, fixtureSys)
-	if err := os.RemoveAll(filepath.Join(sys, "class/drm/card0/device/hwmon")); err != nil {
+	if err := os.RemoveAll(filepath.Join(sys, "class", "drm", "card0", "device", "hwmon")); err != nil {
 		t.Fatal(err)
 	}
 	c := NewWithOptions(Options{SysRoot: sys})

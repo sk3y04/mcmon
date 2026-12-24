@@ -47,27 +47,27 @@ type fakeDevice struct {
 }
 
 func (d *fakeDevice) Info() (deviceInfo, ret) { return d.info, d.infoRet }
-func (d *fakeDevice) Utilization() (uint32, uint32, ret) {
+func (d *fakeDevice) Utilization() (gpuPct, memPct uint32, r ret) {
 	return d.utilG, 0, d.utilRet
 }
-func (d *fakeDevice) Memory() (uint64, uint64, uint64, ret) {
+func (d *fakeDevice) Memory() (total, used, free uint64, r ret) {
 	return d.mem[0], d.mem[1], d.mem[2], d.memRet
 }
-func (d *fakeDevice) EncoderDecoder() (uint32, uint32, ret) { return d.enc, d.dec, d.encdecRet }
-func (d *fakeDevice) Temperature() (uint32, ret)            { return d.temp, d.tempRet }
-func (d *fakeDevice) Power() (uint32, uint32, ret)          { return d.draw, d.limit, d.powerRet }
-func (d *fakeDevice) Fan() (uint32, ret)                    { return d.fan, d.fanRet }
+func (d *fakeDevice) EncoderDecoder() (enc, dec uint32, r ret) { return d.enc, d.dec, d.encdecRet }
+func (d *fakeDevice) Temperature() (uint32, ret)               { return d.temp, d.tempRet }
+func (d *fakeDevice) Power() (draw, limit uint32, r ret)       { return d.draw, d.limit, d.powerRet }
+func (d *fakeDevice) Fan() (uint32, ret)                       { return d.fan, d.fanRet }
 func (d *fakeDevice) Clock(k clockKind) (uint32, ret) {
 	return d.clocks[k], d.clockRet[k]
 }
-func (d *fakeDevice) PCIe() (int, int, int, int, ret) {
+func (d *fakeDevice) PCIe() (gen, width, maxGen, maxWidth int, r ret) {
 	return d.pcie[0], d.pcie[1], d.pcie[2], d.pcie[3], d.pcieRet
 }
-func (d *fakeDevice) PCIeThroughput() (uint32, uint32, ret) { return d.thr[0], d.thr[1], d.thrRet }
-func (d *fakeDevice) MigEnabled() (bool, ret)               { return d.mig, d.migRet }
-func (d *fakeDevice) GraphicsProcs() ([]procInfo, ret)      { return d.graphics, d.procsRet }
-func (d *fakeDevice) ComputeProcs() ([]procInfo, ret)       { return d.compute, d.procsRet }
-func (d *fakeDevice) MPSProcs() ([]procInfo, ret)           { return d.mps, d.procsRet }
+func (d *fakeDevice) PCIeThroughput() (rx, tx uint32, r ret) { return d.thr[0], d.thr[1], d.thrRet }
+func (d *fakeDevice) MigEnabled() (bool, ret)                { return d.mig, d.migRet }
+func (d *fakeDevice) GraphicsProcs() ([]procInfo, ret)       { return d.graphics, d.procsRet }
+func (d *fakeDevice) ComputeProcs() ([]procInfo, ret)        { return d.compute, d.procsRet }
+func (d *fakeDevice) MPSProcs() ([]procInfo, ret)            { return d.mps, d.procsRet }
 func (d *fakeDevice) ProcUtil(lastSeen uint64) ([]utilSample, ret) {
 	d.lastSeenArgs = append(d.lastSeenArgs, lastSeen)
 	return d.samples, d.sampleRet
@@ -248,9 +248,13 @@ func TestLastSeenAdvances(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	c.SampleProcesses(ctx, time.Unix(0, 0))
+	if _, err := c.SampleProcesses(ctx, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
 	dev.samples = []utilSample{{PID: 10, TimeStamp: 700, SM: 20}}
-	c.SampleProcesses(ctx, time.Unix(1, 0))
+	if _, err := c.SampleProcesses(ctx, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	if len(dev.lastSeenArgs) != 2 {
 		t.Fatalf("calls = %d", len(dev.lastSeenArgs))
 	}
@@ -314,7 +318,9 @@ func TestUMAFallback(t *testing.T) {
 	if dyn[0].VRAMTotal.V != 16000000*1024 {
 		t.Fatalf("UMA total = %v", dyn[0].VRAMTotal)
 	}
-	c.SampleProcesses(ctx, time.Unix(0, 0))
+	if _, err := c.SampleProcesses(ctx, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
 	dyn, _ = c.SampleDevices(ctx, time.Unix(1, 0))
 	if dyn[0].VRAMUsed.V != 3<<30 {
 		t.Fatalf("UMA used = %v", dyn[0].VRAMUsed)
@@ -326,7 +332,7 @@ func TestContainerWarning(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(proc, "self"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(proc, "self/cgroup"),
+	if err := os.WriteFile(filepath.Join(proc, "self", "cgroup"),
 		[]byte("0::/docker/abc123\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -335,8 +341,12 @@ func TestContainerWarning(t *testing.T) {
 	if _, err := c.Discover(ctx); err != nil {
 		t.Fatal(err)
 	}
-	c.SampleProcesses(ctx, time.Unix(0, 0))
-	c.SampleProcesses(ctx, time.Unix(1, 0))
+	if _, err := c.SampleProcesses(ctx, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.SampleProcesses(ctx, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	w := c.TakeWarnings()
 	found := 0
 	for _, m := range w {

@@ -18,8 +18,7 @@ func (panicCollector) Collect(context.Context, time.Time) (int, error) {
 // publishes an error on its feed instead of taking the whole monitor down.
 func TestRunContainsPanic(t *testing.T) {
 	out := make(chan Update[int], 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go Run(ctx, panicCollector{}, time.Hour, out)
 	select {
 	case u := <-out:

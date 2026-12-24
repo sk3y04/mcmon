@@ -132,10 +132,6 @@ type systemdCollector struct {
 // NewSystemd connects to the system bus and, when available, the user bus.
 // Both are best-effort: a missing bus degrades to a warning, never an error.
 func NewSystemd(o Options) Collector {
-	sysRoot := o.SysRoot
-	if sysRoot == "" {
-		sysRoot = "/sys"
-	}
 	c := newCollector()
 	sysErr := error(nil)
 	if api, err := newSystemBus(o); err == nil {
@@ -153,7 +149,7 @@ func NewSystemd(o Options) Collector {
 	}
 	if len(c.backends) == 0 {
 		// No systemd at all: try OpenRC, else report the domain as unavailable.
-		if rc, ok := newOpenRC(sysRoot); ok {
+		if rc, ok := newOpenRC(); ok {
 			c.openrc = rc
 		} else {
 			c.warn("services: unavailable (no systemd bus, no OpenRC)")
@@ -234,7 +230,7 @@ func (c *systemdCollector) Collect(ctx context.Context, now time.Time) ([]models
 		out = append(out, b.refresh(ctx, now)...)
 	}
 	if c.openrc != nil {
-		out = append(out, c.openrc.refresh(now)...)
+		out = append(out, c.openrc.refresh()...)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Scope != out[j].Scope {
@@ -419,7 +415,7 @@ func (b *backend) fullRefresh(ctx context.Context, now time.Time) {
 			continue
 		}
 		s := &models.Service{
-			ID:          ServiceID(b.scope, u.ObjectPath),
+			ID:          UnitID(b.scope, u.ObjectPath),
 			Scope:       b.scope,
 			Name:        u.Name,
 			Description: optString(u.Description),
@@ -531,8 +527,8 @@ func unitFileNameFromName(name string) string {
 }
 
 func basePath(p string) string {
-	if i := strings.LastIndexByte(p, '/'); i >= 0 {
-		return p[i+1:]
+	if _, after, ok := strings.CutLast(p, "/"); ok {
+		return after
 	}
 	return p
 }

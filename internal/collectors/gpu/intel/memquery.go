@@ -54,7 +54,7 @@ type MemInfo struct {
 //go:noinline
 func heapBuf(n int) []byte { return make([]byte, n) }
 
-func ioctl(fd uintptr, req uintptr, p []byte) error {
+func ioctl(fd, req uintptr, p []byte) error {
 	_, _, e := unix.Syscall(unix.SYS_IOCTL, fd, req, uintptr(unsafePointer(p)))
 	if e != 0 {
 		return e
@@ -68,7 +68,7 @@ func QueryXe(cardPath string) (MemInfo, error) {
 	if err != nil {
 		return MemInfo{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	fd := f.Fd()
 	q := heapBuf(40)
 	native.PutUint32(q[8:], xeQueryMemRegions) // query
@@ -99,7 +99,7 @@ func ParseXeRegions(b []byte) (MemInfo, error) {
 	}
 	n := int(native.Uint32(b[0:]))
 	var pick = -1
-	for i := 0; i < n; i++ {
+	for i := range n {
 		off := 8 + i*88
 		if off+88 > len(b) {
 			return MemInfo{}, errors.New("xe: truncated regions")
@@ -124,7 +124,7 @@ func QueryI915(cardPath string) (MemInfo, error) {
 	if err != nil {
 		return MemInfo{}, err
 	}
-	defer f.Close()
+	defer func() { _ = f.Close() }()
 	fd := f.Fd()
 	item := heapBuf(24)
 	native.PutUint64(item[0:], i915QueryMemRegions)
@@ -158,13 +158,13 @@ func ParseI915Regions(b []byte) (MemInfo, error) {
 	}
 	n := int(native.Uint32(b[0:]))
 	pick := -1
-	for i := 0; i < n; i++ {
+	for i := range n {
 		off := 16 + i*88
 		if off+88 > len(b) {
 			return MemInfo{}, errors.New("i915: truncated regions")
 		}
 		class := native.Uint16(b[off:])
-		if class == 1 || n == 1 { // 1 = I915_MEMORY_CLASS_DEVICE
+		if class == 1 || n == 1 { // I915_MEMORY_CLASS_DEVICE (1) or sole region on iGPU
 			pick = off
 			break
 		}

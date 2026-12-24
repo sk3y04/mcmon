@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 
 	"charm.land/lipgloss/v2"
@@ -8,12 +9,24 @@ import (
 
 // col describes one table column.
 type col struct {
-	title  string
-	weight int
-	right  bool
+	title   string
+	weight  int
+	right   bool
+	sortID  int  // >=0 when this column is sortable; matches tabState.sortCol
+	numeric bool // true when default sort direction (!reverse) is descending
 }
 
-// colWidths distributes the terminal width over the columns.
+// tableView configures renderTable for one tab.
+type tableView struct {
+	cols     []col
+	rows     []row
+	height   int
+	sortCol  int
+	reverse  bool
+	meta     string // left side of the context bar (title, counts, modes)
+	emptyMsg string
+}
+
 func colWidths(cols []col, width int) []int {
 	total := 0
 	for _, c := range cols {
@@ -22,26 +35,18 @@ func colWidths(cols []col, width int) []int {
 	if total == 0 {
 		total = 1
 	}
-	avail := width - (len(cols) - 1) // one space gutter between columns
-	if avail < len(cols) {
-		avail = len(cols)
-	}
+	avail := max(width-(len(cols)-1), len(cols))
 	out := make([]int, len(cols))
 	used := 0
 	for i, c := range cols {
-		w := avail * c.weight / total
-		if w < 3 {
-			w = 3
-		}
+		w := max(avail*c.weight/total, 3)
 		out[i] = w
 		used += w
 	}
-	// Give the rounding remainder to the first (name) column.
 	if used < avail {
 		out[0] += avail - used
 	}
 	for used > avail && len(out) > 0 {
-		// Shrink the widest column when the minimum widths overflow a tiny screen.
 		idx := 0
 		for i := range out {
 			if out[i] > out[idx] {
@@ -57,7 +62,6 @@ func colWidths(cols []col, width int) []int {
 	return out
 }
 
-// renderCell formats one cell to an exact width.
 func renderCell(s string, w int, right bool) string {
 	if right {
 		return PadLeft(s, w)
@@ -65,7 +69,6 @@ func renderCell(s string, w int, right bool) string {
 	return PadRight(s, w)
 }
 
-// cellStyle returns the style for column j of r, or the zero style.
 func cellStyle(r row, j int) lipgloss.Style {
 	if j < len(r.styles) {
 		return r.styles[j]
@@ -73,51 +76,79 @@ func cellStyle(r row, j int) lipgloss.Style {
 	return lipgloss.Style{}
 }
 
-// renderTable draws a header plus the visible slice of rows, keeping the
-// selected row on screen and marking it with the selection style.
-func (m Model) renderTable(cols []col, rows []row, height int) []string {
-	// A two-cell gutter carries the selection marker so the highlighted row is
-	// identifiable without colour.
-	const gutter = 2
-	bodyW := m.width - gutter
-	if bodyW < len(cols) {
-		bodyW = len(cols)
-	}
-	widths := colWidths(cols, bodyW)
-	var head strings.Builder
-	for i, c := range cols {
-		if i > 0 {
-			head.WriteByte(' ')
+func sortArrow(numeric, reverse bool) string {
+	if numeric {
+		if reverse {
+			return "▲"
 		}
-		head.WriteString(renderCell(c.title, widths[i], c.right))
+		return "▼"
 	}
-	out := []string{m.pal.heading.Render("  " + PadRight(head.String(), bodyW))}
-	if height <= 1 {
-		return out
+	if reverse {
+		return "▼"
 	}
+	return "▲"
+}
+
+// renderTable draws a context bar, sortable column headers with an active-sort
+// arrow, a subtle divider, and the visible slice of rows with the selection
+// pinned on screen.
+func (m Model) renderTable(tv tableView) []string {
+	const gutter = 2
+	bodyW := max(m.width-gutter, len(tv.cols))
+	widths := colWidths(tv.cols, bodyW)
+
+	// Reserve 3 chrome rows: context bar, column header, horizontal rule.
+	viewH := max(tv.height-3, 0)
 	sel := m.selKey()
 	selIdx := -1
-	for i, r := range rows {
+	for i, r := range tv.rows {
 		if r.key == sel {
 			selIdx = i
 			break
 		}
 	}
 	start := 0
-	if selIdx >= height-1 {
-		start = selIdx - (height - 1) + 1
+	if viewH > 0 && selIdx >= viewH {
+		start = selIdx - viewH + 1
 	}
-	if start > len(rows)-(height-1) && len(rows) > height-1 {
-		start = len(rows) - (height - 1)
+	if viewH > 0 && len(tv.rows) > viewH && start > len(tv.rows)-viewH {
+		start = len(tv.rows) - viewH
 	}
 	if start < 0 {
 		start = 0
 	}
-	for i := start; i < len(rows) && len(out) < height; i++ {
-		r := rows[i]
+	end := min(start+viewH, len(tv.rows))
+
+	var out []string
+	if tv.height >= 1 {
+		out = append(out, m.renderTableMeta(tv, start, end))
+	}
+	if tv.height <= 1 {
+		return out
+	}
+
+	var head strings.Builder
+	for i, c := range tv.cols {
+		if i > 0 {
+			head.WriteByte(' ')
+		}
+		title := c.title
+		if c.sortID >= 0 && c.sortID == tv.sortCol {
+			title += " " + sortArrow(c.numeric, tv.reverse)
+		}
+		head.WriteString(renderCell(title, widths[i], c.right))
+	}
+	out = append(out, m.pal.heading.Render("  "+PadRight(head.String(), bodyW)))
+	if tv.height <= 2 {
+		return out
+	}
+	out = append(out, m.pal.border.Render(strings.Repeat("─", m.width)))
+
+	for i := start; i < end && len(out) < tv.height; i++ {
+		r := tv.rows[i]
 		selected := r.key == sel
 		var b strings.Builder
-		for j := range cols {
+		for j := range tv.cols {
 			if j > 0 {
 				b.WriteByte(' ')
 			}
@@ -125,10 +156,9 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 			if j < len(r.cells) {
 				cell = r.cells[j]
 			}
-			rendered := renderCell(cell, widths[j], cols[j].right)
+			rendered := renderCell(cell, widths[j], tv.cols[j].right)
 			// Colour the padded cell so alignment is unaffected; skip it on
-			// the selected row, where a reset would end the reverse video
-			// halfway across the line.
+			// the selected row, where a nested SGR reset breaks reverse video.
 			if !selected {
 				rendered = cellStyle(r, j).Render(rendered)
 			}
@@ -144,8 +174,28 @@ func (m Model) renderTable(cols []col, rows []row, height int) []string {
 		}
 		out = append(out, line)
 	}
-	if len(rows) == 0 {
-		out = append(out, m.pal.dim.Render("  no matching rows"))
+	if len(tv.rows) == 0 && len(out) < tv.height {
+		msg := tv.emptyMsg
+		if msg == "" {
+			msg = "no matching rows"
+		}
+		out = append(out, m.pal.dim.Render("  "+msg))
 	}
 	return out
+}
+
+func (m Model) renderTableMeta(tv tableView, start, end int) string {
+	left := "  " + tv.meta
+	if m.filter != "" {
+		left += " · filter: " + m.filter
+	}
+	right := ""
+	if len(tv.rows) > 0 && end > start {
+		right = fmt.Sprintf("%d–%d/%d ", start+1, end, len(tv.rows))
+	}
+	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 {
+		return m.pal.dim.Render(fit(left, m.width))
+	}
+	return m.pal.dim.Render(left + strings.Repeat(" ", gap) + right)
 }

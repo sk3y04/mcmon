@@ -5,6 +5,7 @@ import "time"
 // Vendor identifies the backend that owns a device.
 type Vendor string
 
+// Supported GPU vendors.
 const (
 	VendorNVIDIA Vendor = "nvidia"
 	VendorAMD    Vendor = "amd"
@@ -14,6 +15,7 @@ const (
 // GPUKind is the per-process engine class (magpie.gpus.GpuProcess.kind).
 type GPUKind uint8
 
+// GPUKind bitflags describing which engine classes a process uses.
 const (
 	KindNone             GPUKind = 0
 	KindGraphical        GPUKind = 1
@@ -80,4 +82,9 @@ type GPUSnapshot struct {
 	Static  GPUStatic                  `json:"static"`
 	Dynamic GPUDynamic                 `json:"dynamic"`
 	Procs   map[uint32]GPUProcessUsage `json:"procs"`
+	// AttributionLimited is true when at least one DRM client could not be
+	// read (EACCES on /proc/<pid>/fd) during the last fdinfo sweep. Per-process
+	// data, and any utilisation derived from it, is then a lower bound: work
+	// done by other users is invisible.
+	AttributionLimited bool `json:"attribution_limited,omitempty"`
 }

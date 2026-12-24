@@ -16,11 +16,11 @@ evidence that it passes.
 
 ```sh
 make build     # ./mcmon, NVML enabled automatically when libnvidia-ml is present
-make gate      # gofmt, vet, cgo and pure-Go builds, go test -race, NVML start
+make check     # gofmt -s, goimports, vet, golangci-lint, cgo/pure-Go builds, go test -race, NVML start
 ```
 
-`make gate` is exactly what CI runs; a pull request that fails it will not be
-reviewed. If you touch anything under `internal/tui`, also run:
+`make check` (aliased as `make gate`) is the verification gate; a pull request that fails it will not be
+reviewed. See [AGENTS.md](AGENTS.md) for the repository style and comment rules. If you touch anything under `internal/tui`, also run:
 
 ```sh
 UPDATE_GOLDEN=1 go test ./internal/tui
@@ -44,7 +44,7 @@ unexplained one is a bug.
 
 ## Code style
 
-- `gofmt` and `go vet` are non-negotiable; the gate enforces both.
+- `gofmt -s`, `goimports`, `go vet`, and `golangci-lint` are non-negotiable; `make check` enforces all of them.
 - Keep collectors pure where possible: read a root, return a snapshot, no
   global state. The runner owns goroutines, panics and cadence.
 - `internal/models` is the contract between collectors and the UI. JSON field

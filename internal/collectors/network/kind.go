@@ -29,7 +29,7 @@ func kindOf(sysRoot, name string) string {
 	case strings.HasPrefix(name, "wl"), strings.HasPrefix(name, "ww"):
 		return "wireless"
 	}
-	dir := filepath.Join(sysRoot, "class/net", name)
+	dir := filepath.Join(sysRoot, "class", "net", name)
 	if _, err := os.Stat(filepath.Join(dir, "wireless")); err == nil {
 		return "wireless"
 	}

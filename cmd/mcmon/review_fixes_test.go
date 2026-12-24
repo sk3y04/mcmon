@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"runtime"
@@ -59,8 +60,8 @@ func TestKillSignalsLiveProcess(t *testing.T) {
 		t.Fatalf("kill of live process failed: %v", err)
 	}
 	err := cmd.Wait()
-	ee, ok := err.(*exec.ExitError)
-	if !ok {
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
 		t.Fatalf("child did not exit by signal: %v", err)
 	}
 	if ws, ok := ee.Sys().(syscall.WaitStatus); !ok || ws.Signal() != syscall.SIGTERM {
@@ -100,8 +101,7 @@ func TestRunServicesMergesUsage(t *testing.T) {
 		changes: make(chan struct{}),
 	}
 	out := make(chan collectors.Update[[]models.Service], 1)
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	go runServices(ctx, f, table, out)
 	u := <-out
 	if len(u.Snap) != 2 {
@@ -168,5 +168,20 @@ func TestProcessTablePublishes(t *testing.T) {
 	tp := p.pub.Load()
 	if tp == nil || tp.Procs[1] == nil {
 		t.Fatalf("table not published: %+v", tp)
+	}
+}
+
+func TestNewMatcherIncludesUserDataHomeWhenXDGDataDirsSet(t *testing.T) {
+	home := t.TempDir()
+	sys := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_DATA_HOME", "")
+	t.Setenv("XDG_DATA_DIRS", sys)
+
+	m := newMatcher(options{procRoot: t.TempDir(), sysRoot: t.TempDir()})
+	dirs := m.DataDirs()
+	wantHome := home + "/.local/share"
+	if len(dirs) < 2 || dirs[0] != wantHome || dirs[1] != sys {
+		t.Fatalf("DataDirs = %v, want [%q %q ...]", dirs, wantHome, sys)
 	}
 }

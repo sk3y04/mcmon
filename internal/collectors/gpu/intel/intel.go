@@ -6,11 +6,12 @@ package intel
 import (
 	"context"
 	"fmt"
-	"github.com/sk3y04/mcmon/internal/fsutil"
 	"path/filepath"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 
 	"github.com/sk3y04/mcmon/internal/collectors/gpu"
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
@@ -34,7 +35,7 @@ type device struct {
 	pmu    pmuState
 }
 
-// Collector implements gpu.GPUCollector and gpu.DRMBackend for xe and i915.
+// Collector implements gpu.Collector and gpu.DRMBackend for xe and i915.
 type Collector struct {
 	sysRoot  string
 	devs     []device
@@ -56,15 +57,16 @@ func NewWithOptions(o Options) *Collector {
 	return &Collector{sysRoot: sys, byPDev: map[string]bool{}, bindings: map[string][]string{}, warned: map[string]bool{}}
 }
 
+// Vendor implements gpu.Collector.
 func (*Collector) Vendor() models.Vendor { return models.VendorIntel }
 
 // Drivers implements gpu.DRMBackend.
 func (*Collector) Drivers() []string { return []string{"xe", "i915"} }
 
 // DeviceByPDev implements gpu.DRMBackend.
-func (c *Collector) DeviceByPDev(pdev string) (string, bool, bool) {
+func (c *Collector) DeviceByPDev(pdev string) (id string, integrated, ok bool) {
 	pdev = strings.ToLower(pdev)
-	integrated, ok := c.byPDev[pdev]
+	integrated, ok = c.byPDev[pdev]
 	return pdev, integrated, ok
 }
 
@@ -104,8 +106,16 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 	if err != nil {
 		return nil, gpu.ErrVendorAbsent
 	}
+	// Keep the per-device runtime state (open PMU counters, energy baseline)
+	// across re-discovery so the counters are not re-primed every 30 s (which
+	// made utilisation briefly fall back to the process sum). States of devices
+	// that disappear are closed below instead of being leaked.
+	prev := make(map[string]device, len(c.devs))
+	for _, d := range c.devs {
+		prev[d.st.ID] = d
+	}
 	var out []models.GPUStatic
-	c.devs = c.devs[:0]
+	c.devs = nil
 	c.byPDev = map[string]bool{}
 	c.bindings = map[string][]string{}
 	for _, d := range devs {
@@ -129,10 +139,23 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 		link := sysfsutil.PCIeLink(c.sysRoot, d.PDev)
 		st.MaxPCIeGen, st.MaxPCIeLanes = link.MaxGen, link.MaxWidth
 		hw, ok := sysfsutil.FindHwmon(d.DeviceDir, d.Driver)
-		c.devs = append(c.devs, device{st: st, devDir: d.DeviceDir, card: d.CardName, driver: d.Driver, hwmon: hw, hasHwm: ok})
+		dev := device{st: st, devDir: d.DeviceDir, card: d.CardName, driver: d.Driver, hwmon: hw, hasHwm: ok}
+		if old, ok := prev[d.PDev]; ok {
+			if old.driver == dev.driver && old.card == dev.card {
+				dev.energy, dev.pmu = old.energy, old.pmu
+			} else {
+				old.pmu.close()
+			}
+			delete(prev, d.PDev)
+		}
+		c.devs = append(c.devs, dev)
 		c.byPDev[d.PDev] = st.Integrated
-		c.bindings[d.PDev] = probeBindings(d.DeviceDir, d.CardPath, hw, ok, d.Driver)
+		c.bindings[d.PDev] = probeBindings(d.CardPath, hw, ok, d.Driver)
 		out = append(out, st)
+	}
+	// Devices that are gone (hot-unplug) must release their perf fds.
+	for _, gone := range prev {
+		gone.pmu.close()
 	}
 	if len(out) == 0 {
 		return nil, gpu.ErrVendorAbsent
@@ -140,7 +163,7 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 	return out, nil
 }
 
-func probeBindings(devDir, cardPath, hwmon string, hasHw bool, driver string) []string {
+func probeBindings(cardPath, hwmon string, hasHw bool, driver string) []string {
 	var out []string
 	clocks := []string{"tile0/gt0/freq0/cur_freq", "tile0/gt0/freq0/max_freq"}
 	if driver == "i915" {
@@ -161,12 +184,12 @@ func probeBindings(devDir, cardPath, hwmon string, hasHw bool, driver string) []
 	return out
 }
 
-// SampleDevices implements gpu.GPUCollector.
+// SampleDevices implements gpu.Collector.
 func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.GPUDynamic, error) {
 	out := make([]models.GPUDynamic, 0, len(c.devs))
 	for i := range c.devs {
-		if ctx.Err() != nil {
-			break
+		if err := ctx.Err(); err != nil {
+			return out, err
 		}
 		d := &c.devs[i]
 		dyn := models.GPUDynamic{ID: d.st.ID, At: now}
@@ -198,7 +221,7 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 		}
 
 		// Device memory through the fixed-size UAPI ioctl.
-		cardNode := filepath.Join("/dev/dri", d.card)
+		cardNode := "/dev/dri/" + d.card
 		var mem MemInfo
 		var err error
 		if d.driver == "xe" {
@@ -232,10 +255,16 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 	return out, nil
 }
 
-// Close implements gpu.GPUCollector.
-func (*Collector) Close() error { return nil }
+// Close implements gpu.Collector.
+func (c *Collector) Close() error {
+	for i := range c.devs {
+		c.devs[i].pmu.close()
+	}
+	c.devs = nil
+	return nil
+}
 
 var (
-	_ gpu.GPUCollector = (*Collector)(nil)
-	_ gpu.DRMBackend   = (*Collector)(nil)
+	_ gpu.Collector  = (*Collector)(nil)
+	_ gpu.DRMBackend = (*Collector)(nil)
 )

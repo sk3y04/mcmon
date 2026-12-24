@@ -4,7 +4,7 @@ package tui
 
 import (
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -17,17 +17,24 @@ import (
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
-// Msg types: one per domain. They wrap collectors.Update so the TUI can show
-// warnings next to the data.
+// Domain update messages wrapping collectors.Update for each telemetry feed.
 type (
-	CPUMsg  collectors.Update[models.CPUSnapshot]
-	MemMsg  collectors.Update[models.MemorySnapshot]
+	// CPUMsg carries a CPU snapshot update.
+	CPUMsg collectors.Update[models.CPUSnapshot]
+	// MemMsg carries a memory snapshot update.
+	MemMsg collectors.Update[models.MemorySnapshot]
+	// DiskMsg carries a disk snapshot update.
 	DiskMsg collectors.Update[[]models.DiskSnapshot]
-	NetMsg  collectors.Update[[]models.NetSnapshot]
-	GPUMsg  collectors.Update[[]models.GPUSnapshot]
+	// NetMsg carries a network snapshot update.
+	NetMsg collectors.Update[[]models.NetSnapshot]
+	// GPUMsg carries a GPU snapshot update.
+	GPUMsg collectors.Update[[]models.GPUSnapshot]
+	// ProcMsg carries an aggregated process-table update.
 	ProcMsg collectors.Update[models.ProcessTable]
-	SvcMsg  collectors.Update[[]models.Service]
-	ZFSMsg  collectors.Update[[]models.ZFSPool]
+	// SvcMsg carries a services snapshot update.
+	SvcMsg collectors.Update[[]models.Service]
+	// ZFSMsg carries a ZFS pool topology update.
+	ZFSMsg collectors.Update[[]models.ZFSPool]
 )
 
 // LogsMsg carries the journal tail of a service (fetched in a Cmd).
@@ -77,6 +84,12 @@ type Options struct {
 	// this to slow it down when nobody is looking at it (Mission Center does the
 	// same: the process list refreshes only while its page is visible).
 	ProcVisible *atomic.Bool
+	// GPUVisible is set to true while a tab that shows GPU utilisation is on
+	// screen (Performance, Apps, Processes). main() uses it to keep the DRM
+	// fdinfo sweep at the user's cadence: on Intel without CAP_PERFMON the
+	// headline utilisation is derived from that sweep, so throttling it while
+	// the Performance tab is visible would freeze the number for several ticks.
+	GPUVisible *atomic.Bool
 }
 
 // Tab indexes.
@@ -120,16 +133,20 @@ type Model struct {
 	tab    int
 	pal    palette
 
-	cpu    models.CPUSnapshot
-	mem    models.MemorySnapshot
-	disks  []models.DiskSnapshot
-	nets   []models.NetSnapshot
-	gpus   []models.GPUSnapshot
-	table  models.ProcessTable
-	svcs   []models.Service
-	zpools []models.ZFSPool
-	warns  []warnEntry
-	uptime uint64
+	cpu   models.CPUSnapshot
+	mem   models.MemorySnapshot
+	disks []models.DiskSnapshot
+	nets  []models.NetSnapshot
+	gpus  []models.GPUSnapshot
+	// gpuLimited is true when the last GPU sample could not read every DRM
+	// client (other users' GPU work is invisible); the banner explains why a
+	// per-process-derived utilisation may under-report.
+	gpuLimited bool
+	table      models.ProcessTable
+	svcs       []models.Service
+	zpools     []models.ZFSPool
+	warns      []warnEntry
+	uptime     uint64
 
 	// dataGen advances on every data message and layout toggle that changes
 	// derived state; devCache/ovFrame* are rebuilt only when it moves, so a
@@ -170,9 +187,11 @@ type Model struct {
 	filtering bool
 	filter    string
 	showHelp  bool
+	paused    bool
 	confirm   *confirmation
 	drawer    *drawerState
 	status    string
+	statusAt  time.Time
 
 	// Performance list state: collapse virtual/container interfaces and/or
 	// hide idle disks and NICs.
@@ -197,7 +216,7 @@ type drawerState struct {
 
 // New builds the root model.
 func New(o Options) Model {
-	return Model{
+	m := Model{
 		opts:  o,
 		pal:   newPalette(),
 		rings: map[string]*Ring{},
@@ -205,14 +224,27 @@ func New(o Options) Model {
 		procs: tabState{expanded: map[string]bool{}},
 		svc:   tabState{expanded: map[string]bool{}},
 	}
+	m.syncVisibility()
+	return m
 }
 
-// setTab changes the active tab and publishes whether the process table is on
-// screen, so main() can slow that collector down while nobody looks at it.
+// setTab changes the active tab and publishes which derived data is on screen,
+// so main() can slow the expensive collectors down while nobody looks at them.
 func (m *Model) setTab(tab int) {
 	m.tab = tab
+	m.syncVisibility()
+}
+
+// syncVisibility publishes the current tab's visibility to the collectors.
+// The process table only feeds the Apps/Processes tabs; GPU data is displayed
+// on those tabs and on Performance (the device list, the inspector and the
+// Overview cards), but not on Services.
+func (m *Model) syncVisibility() {
 	if m.opts.ProcVisible != nil {
-		m.opts.ProcVisible.Store(tab == tabApps || tab == tabProcesses)
+		m.opts.ProcVisible.Store(m.tab == tabApps || m.tab == tabProcesses)
+	}
+	if m.opts.GPUVisible != nil {
+		m.opts.GPUVisible.Store(m.tab != tabServices)
 	}
 }
 
@@ -325,8 +357,25 @@ type warnEntry struct {
 	at  time.Time
 }
 
-// warnTTL is how long a warning stays in the footer.
-const warnTTL = 15 * time.Second
+const (
+	warnTTL   = 15 * time.Second
+	statusTTL = 6 * time.Second
+)
+
+func (m *Model) setStatus(s string) {
+	m.status = s
+	m.statusAt = time.Now()
+}
+
+func (m Model) activeStatus() string {
+	if m.status == "" {
+		return ""
+	}
+	if !m.statusAt.IsZero() && time.Since(m.statusAt) > statusTTL {
+		return ""
+	}
+	return m.status
+}
 
 func (m *Model) addWarnings(domain string, w []string, at time.Time) {
 	for _, s := range w {
@@ -348,9 +397,9 @@ func (m *Model) noteErr(domain string, err error, at time.Time) {
 // latestWarn returns the newest unexpired warning for the footer.
 func (m Model) latestWarn() string {
 	now := time.Now()
-	for i := len(m.warns) - 1; i >= 0; i-- {
-		if now.Sub(m.warns[i].at) <= warnTTL {
-			return m.warns[i].msg
+	for _, v := range slices.Backward(m.warns) {
+		if now.Sub(v.at) <= warnTTL {
+			return v.msg
 		}
 	}
 	return ""
@@ -389,72 +438,93 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.KeyPressMsg:
 		return m.handleKey(msg)
 	case CPUMsg:
-		m.cpu = msg.Snap
-		m.uptime = msg.Snap.UptimeSeconds
-		m.dataGen++
 		m.addWarnings("cpu", msg.Warnings, msg.At)
 		m.noteErr("cpu", msg.Err, msg.At)
-		m.pushRings("cpu")
+		if !m.paused {
+			m.cpu = msg.Snap
+			m.uptime = msg.Snap.UptimeSeconds
+			m.dataGen++
+			m.pushRings("cpu")
+		}
 		return m, m.rearmCPU()
 	case MemMsg:
-		m.mem = msg.Snap
-		m.dataGen++
 		m.addWarnings("memory", msg.Warnings, msg.At)
 		m.noteErr("memory", msg.Err, msg.At)
-		m.pushRings("mem")
+		if !m.paused {
+			m.mem = msg.Snap
+			m.dataGen++
+			m.pushRings("mem")
+		}
 		return m, m.rearmMem()
 	case DiskMsg:
-		m.disks = msg.Snap
-		m.dataGen++
-		m.pushRings("disk", "zfs")
 		m.addWarnings("disk", msg.Warnings, msg.At)
 		m.noteErr("disk", msg.Err, msg.At)
+		if !m.paused {
+			m.disks = msg.Snap
+			m.dataGen++
+			m.pushRings("disk", "zfs")
+		}
 		return m, m.rearmDisk()
 	case NetMsg:
-		m.nets = msg.Snap
-		m.dataGen++
 		m.addWarnings("network", msg.Warnings, msg.At)
 		m.noteErr("network", msg.Err, msg.At)
-		m.pushRings("net")
+		if !m.paused {
+			m.nets = msg.Snap
+			m.dataGen++
+			m.pushRings("net")
+		}
 		return m, m.rearmNet()
 	case GPUMsg:
-		m.gpus = msg.Snap
-		m.dataGen++
 		m.addWarnings("gpu", msg.Warnings, msg.At)
 		m.noteErr("gpu", msg.Err, msg.At)
-		m.pushRings("gpu")
-		m.clampOverviewFocus()
+		if !m.paused {
+			m.gpus = msg.Snap
+			m.gpuLimited = false
+			for _, g := range msg.Snap {
+				if g.AttributionLimited {
+					m.gpuLimited = true
+					break
+				}
+			}
+			m.dataGen++
+			m.pushRings("gpu")
+			m.clampOverviewFocus()
+		}
 		return m, m.rearmGPU()
 	case ProcMsg:
-		m.table = msg.Snap
-		m.dataGen++
-		m.procGen++
 		m.addWarnings("process", msg.Warnings, msg.At)
 		m.noteErr("process", msg.Err, msg.At)
-		m.clampSelection()
+		if !m.paused {
+			m.table = msg.Snap
+			m.dataGen++
+			m.procGen++
+			m.clampSelection()
+		}
 		return m, m.rearmProc()
 	case SvcMsg:
-		m.svcs = msg.Snap
-		m.dataGen++
-		m.svcGen++
 		m.addWarnings("service", msg.Warnings, msg.At)
 		m.noteErr("service", msg.Err, msg.At)
-		m.clampSelection()
+		if !m.paused {
+			m.svcs = msg.Snap
+			m.dataGen++
+			m.svcGen++
+			m.clampSelection()
+		}
 		return m, m.rearmSvc()
 	case ZFSMsg:
-		m.zpools = msg.Snap
-		m.dataGen++
 		m.addWarnings("zfs", msg.Warnings, msg.At)
 		m.noteErr("zfs", msg.Err, msg.At)
-		// Topology changes can add/remove pool rows; keep the cursor in range
-		// and on a navigable row.
-		if n := len(m.devices()); m.devSel >= n {
-			m.devSel = n - 1
+		if !m.paused {
+			m.zpools = msg.Snap
+			m.dataGen++
+			if n := len(m.devices()); m.devSel >= n {
+				m.devSel = n - 1
+			}
+			if m.devSel < 0 {
+				m.devSel = 0
+			}
+			m.ensureDevVisible()
 		}
-		if m.devSel < 0 {
-			m.devSel = 0
-		}
-		m.ensureDevVisible()
 		return m, m.rearmZFS()
 	case LogsMsg:
 		if m.drawer != nil && m.drawer.name == msg.Name {
@@ -463,9 +533,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 	case ActionMsg:
 		if msg.Err != nil {
-			m.status = fmt.Sprintf("%s %s: %v", msg.Verb, msg.Name, msg.Err)
+			m.setStatus(fmt.Sprintf("%s %s: %v", msg.Verb, msg.Name, msg.Err))
 		} else {
-			m.status = fmt.Sprintf("%s %s: ok", msg.Verb, msg.Name)
+			m.setStatus(fmt.Sprintf("%s %s: ok", msg.Verb, msg.Name))
 		}
 		return m, nil
 	}
@@ -570,12 +640,17 @@ func (m Model) safeRender() (out string) {
 	return m.render()
 }
 
+func (m Model) bodyHeight() int {
+	used := 2 // header + footer
+	if m.gpuBanner() != "" {
+		used++
+	}
+	return max(m.height-used, 1)
+}
+
 func (m Model) render() string {
 	if m.width < 60 || m.height < 15 {
-		w := m.width
-		if w < 10 {
-			w = 10
-		}
+		w := max(m.width, 10)
 		return clampLines([]string{
 			"mcmon",
 			"",
@@ -584,13 +659,14 @@ func (m Model) render() string {
 		}, w, m.height)
 	}
 	header := m.renderHeader()
+	note := m.gpuBanner()
 	body := m.renderBody()
+	if m.showHelp {
+		body = m.renderHelp()
+	}
 	footer := m.renderFooter()
 
-	bodyHeight := m.height - lipgloss.Height(header) - lipgloss.Height(footer)
-	if bodyHeight < 1 {
-		bodyHeight = 1
-	}
+	bodyHeight := m.bodyHeight()
 	bodyLines := strings.Split(body, "\n")
 	if len(bodyLines) > bodyHeight {
 		bodyLines = bodyLines[:bodyHeight]
@@ -598,26 +674,108 @@ func (m Model) render() string {
 	for len(bodyLines) < bodyHeight {
 		bodyLines = append(bodyLines, fit("", m.width))
 	}
-	return header + "\n" + strings.Join(bodyLines, "\n") + "\n" + footer
+	out := header + "\n"
+	if note != "" {
+		out += note + "\n"
+	}
+	return out + strings.Join(bodyLines, "\n") + "\n" + footer
+}
+
+func (m Model) renderHelp() string {
+	lines := []string{
+		m.pal.heading.Render("Navigation"),
+		"  1-4 / tab / shift+tab   switch tab",
+		"  j/k / up/down           move selection or card row",
+		"  h/l / left/right        switch device or card column",
+		"  pgup / pgdown / g / G   page, top, or bottom",
+		"  /                       filter current view (esc clears, ctrl+u resets)",
+		"  p                       pause / resume live updates",
+		"  ? / esc                 close this help",
+		"  q / ctrl+c              quit",
+		"",
+		m.pal.heading.Render("Performance"),
+		"  o                       toggle Overview cards / Detail list",
+		"  enter                   open focused card in Detail, or toggle virtual NICs",
+		"  v / space               expand / collapse virtual & container NICs",
+		"  z                       expand / collapse ZFS pool member disks",
+		"  i                       hide / show idle disks and NICs",
+		"",
+		m.pal.heading.Render("Apps & Processes"),
+		"  s / S                   cycle sort column / reverse sort order",
+		"  enter                   Apps: expand or collapse primary processes",
+		"  t / m                   Processes: toggle flat/tree, merged subtree stats",
+		"  x / X                   send SIGTERM / SIGKILL (confirmation required)",
+		"",
+		m.pal.heading.Render("Services"),
+		"  enter                   toggle last 5 journal log lines",
+		"  u / d / r               start / stop / restart unit (confirmation)",
+		"  e / D                   enable / disable unit (confirmation)",
+	}
+	h := m.bodyHeight()
+	w := min(m.width, 78)
+	panelH := min(len(lines)+2, h)
+	panel := m.pane("Keybindings · ? or esc to close", lines, w, panelH, true)
+	padLeft := max((m.width-w)/2, 0)
+	padTop := max((h-panelH)/2, 0)
+	out := make([]string, 0, h)
+	for range padTop {
+		out = append(out, "")
+	}
+	indent := strings.Repeat(" ", padLeft)
+	for _, l := range panel {
+		out = append(out, indent+l)
+	}
+	return clampLines(out, m.width, h)
+}
+
+// gpuBanner returns the persistent attribution banner required when the fdinfo
+// sweep could not read every DRM client. It is not a footer warning: the
+// condition lasts as long as other users hold GPU clients, so it must not
+// expire after warnTTL. Services does not show GPU data, so the line is hidden
+// there to keep that tab dense.
+func (m Model) gpuBanner() string {
+	if !m.gpuLimited || m.tab == tabServices {
+		return ""
+	}
+	var msg strings.Builder
+	msg.WriteString("GPU attribution limited to current user")
+	for _, g := range m.gpus {
+		if g.Static.Vendor != models.VendorIntel {
+			continue
+		}
+		// The hint only makes sense when the headline utilisation is actually
+		// derived from the process sum. With CAP_PERFMON the xe PMU sees every
+		// client, so the banner stays factual and does not nag for a capability
+		// the binary already has.
+		switch g.Dynamic.UtilizationSrc {
+		case "device", "max(device,process_sum)":
+			continue
+		}
+		msg.WriteString("; grant CAP_PERFMON for Intel device utilisation")
+		break
+	}
+	return m.pal.banner.Render(fit(msg.String(), m.width))
 }
 
 func (m Model) renderHeader() string {
 	var tabs []string
 	for i, name := range tabNames {
-		label := fmt.Sprintf(" %d %s ", i+1, name)
-		// Surface the Performance tab's mode: the Overview replaces the whole
-		// body, so the tab label has to say which view is on screen.
+		text := fmt.Sprintf("%d %s", i+1, name)
 		if i == tabPerformance && m.overview {
-			label = fmt.Sprintf(" %d %s: Overview ", i+1, name)
+			text = fmt.Sprintf("%d %s: Overview", i+1, name)
 		}
 		if i == m.tab {
-			tabs = append(tabs, m.pal.tabSel.Render(label))
+			tabs = append(tabs, m.pal.tabSel.Render("["+text+"]"))
 		} else {
-			tabs = append(tabs, m.pal.tab.Render(label))
+			tabs = append(tabs, m.pal.tab.Render(text))
 		}
 	}
-	left := strings.Join(tabs, "")
-	right := fmt.Sprintf("%s  up %s  %s ", m.opts.Hostname, formatUptime(m.uptime), m.opts.Interval)
+	left := " " + strings.Join(tabs, "  ")
+	meta := fmt.Sprintf("%s · up %s · %s ", m.opts.Hostname, formatUptime(m.uptime), m.opts.Interval)
+	right := m.pal.dim.Render(meta)
+	if m.paused {
+		right = m.pal.badge.Render("PAUSED") + m.pal.dim.Render(" · "+meta)
+	}
 	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
 	if gap < 1 {
 		return fit(left, m.width)
@@ -629,17 +787,19 @@ func (m Model) renderFooter() string {
 	if m.confirm != nil {
 		return fit(m.pal.banner.Render(m.confirm.question+" [y/n]"), m.width)
 	}
-	line := m.helpLine()
+	if m.filtering {
+		return fit(m.pal.badge.Render("filter: "+m.filter+"█")+"  "+m.pal.dim.Render("(enter apply · esc clear · ctrl+u reset)"), m.width)
+	}
+	if m.filter != "" {
+		return fit(m.pal.badge.Render("filter: "+m.filter)+"  "+m.pal.dim.Render("(/ edit · esc clear)"), m.width)
+	}
+	if s := m.activeStatus(); s != "" {
+		return fit(s, m.width)
+	}
 	if w := m.latestWarn(); w != "" {
-		line = "warning: " + w
+		return fit(m.pal.yellow.Render("warning: "+w), m.width)
 	}
-	if m.status != "" {
-		line = m.status
-	}
-	if m.filtering || m.filter != "" {
-		line = "/" + m.filter + "  (esc clears, enter accepts)"
-	}
-	return fit(line, m.width)
+	return fit(m.pal.dim.Render(m.helpLine()), m.width)
 }
 
 func formatUptime(sec uint64) string {
@@ -771,10 +931,7 @@ func (m *Model) moveSelection(delta int) {
 }
 
 func (m Model) pageSize() int {
-	n := m.height - 7
-	if n < 1 {
-		n = 1
-	}
+	n := max(m.height-7, 1)
 	return n
 }
 
@@ -790,28 +947,23 @@ func (m *Model) state() *tabState {
 	}
 }
 
-// nextSort cycles the sort column of the active tab.
 func (m *Model) nextSort() {
 	st := m.state()
-	st.sortCol = (st.sortCol + 1) % 4
+	n := procSortCols
+	switch m.tab {
+	case tabApps:
+		n = appSortCols
+	case tabServices:
+		n = svcSortCols
+	}
+	st.sortCol = (st.sortCol + 1) % n
 }
 
-// filtered reports whether a name matches the active filter.
 func (m Model) filtered(name string) bool {
 	if m.filter == "" {
 		return true
 	}
 	return strings.Contains(strings.ToLower(name), strings.ToLower(m.filter))
-}
-
-// sortedProcessIDs returns the process IDs in ascending order.
-func (m Model) sortedProcessIDs() []uint32 {
-	ids := make([]uint32, 0, len(m.table.Procs))
-	for pid := range m.table.Procs {
-		ids = append(ids, pid)
-	}
-	sort.Slice(ids, func(i, j int) bool { return ids[i] < ids[j] })
-	return ids
 }
 
 // UsageFor returns the stats a process row shows (own or merged subtree).

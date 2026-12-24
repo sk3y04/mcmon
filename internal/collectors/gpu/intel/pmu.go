@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"unsafe"
@@ -85,7 +85,7 @@ func discoverGTs(devDir string) []uint32 {
 	for g := range seen {
 		gts = append(gts, g)
 	}
-	sort.Slice(gts, func(i, j int) bool { return gts[i] < gts[j] })
+	slices.Sort(gts)
 	return gts
 }
 
@@ -126,7 +126,7 @@ func openPerfEvent(typ uint32, code uint64, class, gt uint32) (int, error) {
 // denial on the first counter sets a one-shot warning to grant CAP_PERFMON.
 // Later counters that fail (an absent compute engine or GT) are skipped.
 func (p *pmuState) open(pdev, sysRoot, devDir string) {
-	dir := filepath.Join(sysRoot, "bus/event_source/devices", pmuDirName(pdev))
+	dir := filepath.Join(sysRoot, "bus", "event_source", "devices", pmuDirName(pdev))
 	tb, err := os.ReadFile(filepath.Join(dir, "type"))
 	if err != nil {
 		p.unavailable = true
@@ -137,8 +137,8 @@ func (p *pmuState) open(pdev, sysRoot, devDir string) {
 		p.unavailable = true
 		return
 	}
-	activeCode, okA := readEventCode(filepath.Join(dir, "events/engine-active-ticks"))
-	totalCode, okT := readEventCode(filepath.Join(dir, "events/engine-total-ticks"))
+	activeCode, okA := readEventCode(filepath.Join(dir, "events", "engine-active-ticks"))
+	totalCode, okT := readEventCode(filepath.Join(dir, "events", "engine-total-ticks"))
 	if !okA || !okT {
 		p.unavailable = true
 		return
@@ -159,7 +159,7 @@ func (p *pmuState) open(pdev, sysRoot, devDir string) {
 			}
 			tfd, err := openPerfEvent(uint32(typ), totalCode, class, gt)
 			if err != nil {
-				perf.close(afd)
+				_ = perf.close(afd)
 				if first {
 					p.unavailable = true
 					if isPermErr(err) {
@@ -201,7 +201,7 @@ func clampPct(v float64) float64 {
 // each class's active/total ticks aggregated across all GTs, or None on the
 // first sample / when unavailable. warn is a one-shot message for the collector
 // to surface (empty once consumed or when silently unavailable).
-func (p *pmuState) busy(pdev, sysRoot, devDir string) (models.Opt[float64], string) {
+func (p *pmuState) busy(pdev, sysRoot, devDir string) (pct models.Opt[float64], warn string) {
 	if p.unavailable {
 		return models.None[float64](), ""
 	}
@@ -221,11 +221,16 @@ func (p *pmuState) busy(pdev, sysRoot, devDir string) (models.Opt[float64], stri
 		ok     bool
 	}
 	perClass := map[uint32]*acc{}
+	readFailed := false
 	for _, e := range p.engines {
 		a, aok := readCounter(e.activeFd)
 		t, tok := readCounter(e.totalFd)
 		if !aok || !tok {
-			continue
+			// A GPU reset / driver wedge can invalidate a perf fd. Drop the
+			// whole reader and re-open it on the next sample rather than keep
+			// reading dead counters (which would pin utilisation at 0).
+			readFailed = true
+			break
 		}
 		if !e.primed {
 			e.lastActive, e.lastTot, e.primed = a, t, true
@@ -245,17 +250,21 @@ func (p *pmuState) busy(pdev, sysRoot, devDir string) (models.Opt[float64], stri
 		c.dT += t - pt
 		c.ok = true
 	}
+	if readFailed {
+		p.close()
+		return models.None[float64](), ""
+	}
 	var sum float64
-	any := false
+	found := false
 	for _, class := range pmuClasses {
 		c := perClass[class]
 		if c == nil || !c.ok || c.dT == 0 {
 			continue
 		}
 		sum += clampPct(float64(c.dA) * 100 / float64(c.dT))
-		any = true
+		found = true
 	}
-	if !any {
+	if !found {
 		return models.None[float64](), ""
 	}
 	return models.Some(clampPct(sum)), ""
@@ -264,8 +273,8 @@ func (p *pmuState) busy(pdev, sysRoot, devDir string) (models.Opt[float64], stri
 // close releases the PMU fds (called on collector teardown / re-discovery).
 func (p *pmuState) close() {
 	for _, e := range p.engines {
-		perf.close(e.activeFd)
-		perf.close(e.totalFd)
+		_ = perf.close(e.activeFd)
+		_ = perf.close(e.totalFd)
 	}
 	p.engines = nil
 	p.opened = false

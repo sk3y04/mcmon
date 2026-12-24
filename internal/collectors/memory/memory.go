@@ -41,6 +41,7 @@ func New(o Options) *Collector {
 	return &Collector{procRoot: proc, sysRoot: sys}
 }
 
+// Name implements collectors.Collector.
 func (*Collector) Name() string { return "memory" }
 
 // TakeWarnings implements collectors.Warner.
@@ -62,7 +63,7 @@ func minU(a, b uint64) uint64 {
 }
 
 // Collect implements collectors.Collector.
-func (c *Collector) Collect(ctx context.Context, now time.Time) (models.MemorySnapshot, error) {
+func (c *Collector) Collect(_ context.Context, now time.Time) (models.MemorySnapshot, error) {
 	s := models.MemorySnapshot{At: now}
 	b, err := os.ReadFile(filepath.Join(c.procRoot, "meminfo"))
 	if err != nil {
@@ -124,7 +125,7 @@ var aliases = map[string][]string{
 // multiplied by 1024; HugePages_* are plain page counts.
 func parseMeminfo(b []byte) map[string]uint64 {
 	out := make(map[string]uint64, 64)
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		c := strings.IndexByte(line, ':')
 		if c <= 0 {
 			continue
@@ -163,7 +164,7 @@ type zramStats struct{ orig, compr uint64 }
 // zram devices. Only orig/compr are exposed in MemorySnapshot.
 func readZram(sysRoot string) zramStats {
 	var out zramStats
-	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "block/zram*"))
+	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "block", "zram*"))
 	sort.Strings(dirs)
 	for _, d := range dirs {
 		b, err := os.ReadFile(filepath.Join(d, "mm_stat"))
@@ -190,13 +191,13 @@ type arcInfo struct{ used uint64 }
 // readARC reads /proc/spl/kstat/zfs/arcstats (name type value per line) and
 // returns size - c_min.
 func readARC(procRoot string) (arcInfo, bool) {
-	b, err := os.ReadFile(filepath.Join(procRoot, "spl/kstat/zfs/arcstats"))
+	b, err := os.ReadFile(filepath.Join(procRoot, "spl", "kstat", "zfs", "arcstats"))
 	if err != nil {
 		return arcInfo{}, false
 	}
 	var size, cmin uint64
 	var hasSize, hasMin bool
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 3 {
 			continue

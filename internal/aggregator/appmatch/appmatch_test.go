@@ -237,8 +237,8 @@ func TestCgroupMatching(t *testing.T) {
 	e.desktop(t, e.user, "org.gnome.Evince",
 		"[Desktop Entry]\nName=Document Viewer\nExec=evince %U\nType=Application\n")
 
-	appSlice := filepath.Join(e.root, "sys/fs/cgroup/user.slice/user-1000.slice",
-		"user@1000.service/app.slice")
+	appSlice := filepath.Join(e.root, "sys", "fs", "cgroup", "user.slice", "user-1000.slice",
+		"user@1000.service", "app.slice")
 	unit := filepath.Join(appSlice, "app-gnome-org.gnome.Evince@12345.service")
 	for _, d := range []string{unit, filepath.Join(unit, "child")} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
@@ -248,7 +248,7 @@ func TestCgroupMatching(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(unit, "cgroup.procs"), []byte("300\n301\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(unit, "child/cgroup.procs"), []byte("302\n"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(unit, "child", "cgroup.procs"), []byte("302\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 
@@ -333,7 +333,7 @@ func TestBinaryNamedDesktopEntryBeatsException(t *testing.T) {
 	e := newEnv(t)
 	e.exe(t, "firefox-bin") // the desktop entry's wrapper script
 	// The running process is the real binary elsewhere, same basename.
-	realBin := filepath.Join(e.root, "opt/firefox/firefox-bin")
+	realBin := filepath.Join(e.root, "opt", "firefox", "firefox-bin")
 	if err := os.MkdirAll(filepath.Dir(realBin), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -378,5 +378,181 @@ func TestWrapperScriptMatchesByArgv(t *testing.T) {
 	}
 	if len(apps[0].PIDs) != 2 || apps[0].PIDs[0] != 20 || apps[0].PIDs[1] != 21 {
 		t.Fatalf("pids = %v", apps[0].PIDs)
+	}
+}
+
+func TestVersionedInterpreterAndJavaAndElectron(t *testing.T) {
+	e := newEnv(t)
+	e.exe(t, "lutris")
+	py313 := e.exe(t, "python3.13")
+	java := e.exe(t, "java")
+	electron := e.exe(t, "electron32")
+	e.exe(t, "sklauncher")
+	e.exe(t, "vesktop")
+
+	e.desktop(t, e.sys, "net.lutris.Lutris",
+		"[Desktop Entry]\nName=Lutris\nExec=lutris %U\nType=Application\nStartupWMClass=net.lutris.Lutris\n")
+	e.desktop(t, e.sys, "sklauncher-AM",
+		"[Desktop Entry]\nName=SKlauncher\nExec=sklauncher %U\nType=Application\n")
+	e.desktop(t, e.sys, "vesktop",
+		"[Desktop Entry]\nName=Vesktop\nExec=vesktop %U\nType=Application\n")
+
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		10: {PID: 10, Name: "lutris", Exe: py313, Cmd: []string{py313, "-s", "/usr/bin/lutris"}},
+		11: {PID: 11, Name: "java", Exe: java, Cmd: []string{java, "-Xmx2G", "-jar", "/opt/sklauncher/SKlauncher.jar"}},
+		12: {PID: 12, Name: "electron", Exe: electron, Cmd: []string{electron, "/usr/lib/vesktop/resources/app.asar"}},
+		13: {PID: 13, Name: "python3.13", Exe: py313, Cmd: []string{py313, "-c", "import lutris"}},
+	})
+	got := map[string][]uint32{}
+	for _, a := range apps {
+		got[a.ID] = a.PIDs
+	}
+	if len(got["net.lutris.Lutris"]) != 1 || got["net.lutris.Lutris"][0] != 10 {
+		t.Fatalf("lutris match = %v, want [10] (inline -c must not match)", got["net.lutris.Lutris"])
+	}
+	if len(got["sklauncher-AM"]) != 1 || got["sklauncher-AM"][0] != 11 {
+		t.Fatalf("sklauncher match = %v, want [11]", got["sklauncher-AM"])
+	}
+	if len(got["vesktop"]) != 1 || got["vesktop"][0] != 12 {
+		t.Fatalf("vesktop match = %v, want [12]", got["vesktop"])
+	}
+}
+
+func TestWrapperScriptWMClassDeletedAndSubdirs(t *testing.T) {
+	e := newEnv(t)
+	wrapper := filepath.Join(e.bin, "onlyoffice-desktopeditors")
+	if err := os.WriteFile(wrapper, []byte("#!/bin/sh\nAPP_PATH=/opt/onlyoffice/desktopeditors\nexec $APP_PATH/DesktopEditors \"$@\"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	e.exe(t, "vscodium")
+	e.exe(t, "mission-center")
+	e.exe(t, "discord")
+	e.exe(t, "subapp")
+
+	e.desktop(t, e.sys, "onlyoffice-desktopeditors",
+		"[Desktop Entry]\nName=ONLYOFFICE\nExec=/usr/bin/onlyoffice-desktopeditors %U\nType=Application\nStartupWMClass=ONLYOFFICE\n")
+	// Point Exec at the temp wrapper script so wrapperExecTarget inspects it.
+	e.desktop(t, e.user, "onlyoffice-desktopeditors",
+		"[Desktop Entry]\nName=ONLYOFFICE\nExec="+wrapper+" %U\nType=Application\nStartupWMClass=ONLYOFFICE\n")
+	e.desktop(t, e.sys, "codium",
+		"[Desktop Entry]\nName=VSCodium\nExec=vscodium --ozone-platform-hint=auto -- %F\nType=Application\nStartupWMClass=VSCodium\n")
+	e.desktop(t, e.sys, "mission-center-AM",
+		"[Desktop Entry]\nName=Mission Center\nExec=mission-center\nType=Application\nStartupWMClass=missioncenter\n")
+	e.desktop(t, e.sys, "discord",
+		"[Desktop Entry]\nName=Discord\nExec=discord\nType=Application\n")
+	subDir := filepath.Join(e.sys, "applications", "kde")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(subDir, "subapp.desktop"),
+		[]byte("[Desktop Entry]\nName=Sub App\nExec=subapp\nType=Application\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		1: {PID: 1, Name: "DesktopEditors", Exe: "/opt/onlyoffice/desktopeditors/DesktopEditors"},
+		2: {PID: 2, Name: "codium", Exe: "/usr/share/vscodium/codium"},
+		3: {PID: 3, Name: "missioncenter", Exe: "/tmp/.mount_Missio123456/usr/bin/missioncenter"},
+		4: {PID: 4, Name: "Discord", Exe: "/opt/discord/Discord (deleted)"},
+		5: {PID: 5, Name: "subapp", Exe: filepath.Join(e.bin, "subapp")},
+	})
+	got := map[string][]uint32{}
+	for _, a := range apps {
+		got[a.ID] = a.PIDs
+	}
+	for id, wantPID := range map[string]uint32{
+		"onlyoffice-desktopeditors": 1,
+		"codium":                    2,
+		"mission-center-AM":         3,
+		"discord":                   4,
+		"kde-subapp":                5,
+	} {
+		if len(got[id]) != 1 || got[id][0] != wantPID {
+			t.Errorf("app %q pids = %v, want [%d]", id, got[id], wantPID)
+		}
+	}
+}
+
+func TestNestedCgroupSliceAndUnmatchedAppScope(t *testing.T) {
+	e := newEnv(t)
+	e.exe(t, "firefox")
+	e.desktop(t, e.user, "firefox",
+		"[Desktop Entry]\nName=Firefox\nExec=firefox\nType=Application\n")
+	e.desktop(t, e.user, "org.freedesktop.Xwayland",
+		"[Desktop Entry]\nName=Xwayland\nExec=firefox\nType=Application\nNoDisplay=true\n")
+
+	appSlice := filepath.Join(e.root, "sys", "fs", "cgroup", "user.slice", "user-1000.slice",
+		"user@1000.service", "app.slice")
+	nested := filepath.Join(appSlice, "app-graphical.slice", "app-firefox-1234.scope")
+	unmatched := filepath.Join(appSlice, "app-antigravity-211992.scope")
+	hiddenScope := filepath.Join(appSlice, "app-org.freedesktop.Xwayland-99.scope")
+	serviceUnit := filepath.Join(appSlice, "xdg-desktop-portal-gtk.service")
+	for _, d := range []string{nested, unmatched, hiddenScope, serviceUnit} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for path, body := range map[string]string{
+		filepath.Join(nested, "cgroup.procs"):      "100\n",
+		filepath.Join(unmatched, "cgroup.procs"):   "200\n",
+		filepath.Join(hiddenScope, "cgroup.procs"): "300\n",
+		filepath.Join(serviceUnit, "cgroup.procs"): "400\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		100: {PID: 100, Name: "firefox", Exe: "/opt/firefox/firefox"},
+		200: {PID: 200, Name: "antigravity", Exe: "/opt/antigravity/antigravity"},
+		300: {PID: 300, Name: "Xwayland", Exe: "/usr/bin/Xwayland"},
+		400: {PID: 400, Name: "xdg-desktop-portal", Exe: "/usr/libexec/xdg-desktop-portal-gtk"},
+	})
+	got := map[string]models.App{}
+	for _, a := range apps {
+		got[a.ID] = a
+	}
+	if a, ok := got["firefox"]; !ok || a.Source != "cgroup" || len(a.PIDs) != 1 || a.PIDs[0] != 100 {
+		t.Fatalf("nested slice firefox = %+v", a)
+	}
+	if a, ok := got["antigravity"]; !ok || a.Source != "cgroup" || a.Name != "Antigravity" || len(a.PIDs) != 1 || a.PIDs[0] != 200 {
+		t.Fatalf("unmatched app scope antigravity = %+v", a)
+	}
+	if _, ok := got["org.freedesktop.Xwayland"]; ok {
+		t.Fatal("NoDisplay desktop entry must not be resurrected by app scope fallback")
+	}
+	if len(got) != 2 {
+		t.Fatalf("unexpected apps: %+v", got)
+	}
+}
+
+func TestFlatpakArgvMatchWithoutCgroup(t *testing.T) {
+	e := newEnv(t)
+	e.desktop(t, e.sys, "com.spotify.Client",
+		"[Desktop Entry]\nName=Spotify\nExec=flatpak run com.spotify.Client %U\nType=Application\n")
+	m := e.matcher(t)
+	apps := m.Match(map[uint32]*models.Process{
+		50: {PID: 50, Name: "bwrap", Exe: "/usr/bin/bwrap",
+			Cmd: []string{"bwrap", "--ro-bind", "/", "/", "--setenv", "FLATPAK_ID", "com.spotify.Client", "spotify"}},
+	})
+	if len(apps) != 1 || apps[0].ID != "com.spotify.Client" {
+		t.Fatalf("flatpak bwrap match = %+v", apps)
+	}
+}
+
+func TestDataDirsIncludesHomeAndDeduplicates(t *testing.T) {
+	got := DataDirs("/home/u", "", "/usr/local/share:/usr/share:/usr/share")
+	want := []string{"/home/u/.local/share", "/usr/local/share", "/usr/share"}
+	if len(got) != len(want) {
+		t.Fatalf("DataDirs = %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("DataDirs[%d] = %q, want %q", i, got[i], want[i])
+		}
 	}
 }

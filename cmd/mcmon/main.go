@@ -55,7 +55,7 @@ func parseOnly(s string) (domainSet, error) {
 		}
 		return out, nil
 	}
-	for _, part := range strings.Split(s, ",") {
+	for part := range strings.SplitSeq(s, ",") {
 		name := strings.TrimSpace(part)
 		if name == "" {
 			continue
@@ -131,7 +131,9 @@ func main() {
 		}
 		return
 	}
-	runTUI(ctx, src, domains, o)
+	if err := runTUI(ctx, src, domains, o); err != nil {
+		fail(err)
+	}
 }
 
 type sources struct {
@@ -179,19 +181,37 @@ func newServiceCollector(o options) service.Collector {
 
 // newMatcher reads the XDG locations from the environment once.
 func newMatcher(o options) *appmatch.Matcher {
-	var dirs []string
-	if v := os.Getenv("XDG_DATA_DIRS"); v != "" {
-		dirs = strings.Split(v, ":")
+	home := os.Getenv("HOME")
+	dirs := appmatch.DataDirs(home, os.Getenv("XDG_DATA_HOME"), os.Getenv("XDG_DATA_DIRS"))
+	extra := []string{"/var/lib/flatpak/exports/share", "/var/lib/snapd/desktop"}
+	if home != "" {
+		extra = append([]string{filepath.Join(home, ".local", "share", "flatpak", "exports", "share")}, extra...)
 	}
+	dirs = appendUniqueStrings(dirs, extra...)
 	return appmatch.NewMatcher(appmatch.Options{
 		ProcRoot: o.procRoot,
 		SysRoot:  o.sysRoot,
-		Home:     os.Getenv("HOME"),
+		Home:     home,
 		DataHome: os.Getenv("XDG_DATA_HOME"),
 		DataDirs: dirs,
 		PathEnv:  os.Getenv("PATH"),
 		UID:      os.Getuid(),
 	})
+}
+
+func appendUniqueStrings(base []string, extra ...string) []string {
+	seen := make(map[string]bool, len(base)+len(extra))
+	for _, s := range base {
+		seen[s] = true
+	}
+	for _, s := range extra {
+		if s == "" || seen[s] {
+			continue
+		}
+		seen[s] = true
+		base = append(base, s)
+	}
+	return base
 }
 
 func fail(err error) {
@@ -226,8 +246,8 @@ func dumpOnce(ctx context.Context, src sources, domains domainSet, o options) mo
 	d := models.Dump{
 		SchemaVersion: 1,
 		At:            time.Now(),
-		Hostname:      readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")),
-		Kernel:        readTrim(filepath.Join(o.procRoot, "sys/kernel/osrelease")),
+		Hostname:      readTrim(filepath.Join(o.procRoot, "sys", "kernel", "hostname")),
+		Kernel:        readTrim(filepath.Join(o.procRoot, "sys", "kernel", "osrelease")),
 	}
 	warn := map[string][]string{}
 	addWarnings := func(domain string, w []string) {
@@ -361,7 +381,7 @@ func readTrim(path string) string {
 }
 
 // runTUI starts the interactive interface with one goroutine per domain.
-func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
+func runTUI(ctx context.Context, src sources, domains domainSet, o options) error {
 	// The collectors outlive tea.Program: they are cancelled here so that the
 	// NVML/DRM teardown in Registry.Close cannot race an in-flight sample.
 	ctx, cancel := context.WithCancel(ctx)
@@ -396,8 +416,13 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	// The GPU store lets the process table reuse the newest GPU snapshot
 	// without sampling NVML twice.
 	store := &gpuStore{feed: src.gpu, baseEvery: o.gpuEvery}
+	// GPUVisible is separate from ProcVisible: the Performance tab shows GPU
+	// utilisation (and, without CAP_PERFMON, Intel derives it from the fdinfo
+	// sweep) but it does not need the process table at full rate.
+	gpuVisible := &atomic.Bool{}
+	gpuVisible.Store(true) // the TUI starts on Performance, which shows GPUs
+	store.active = gpuVisible
 	procVisible := &atomic.Bool{}
-	store.active = procVisible
 	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher,
 		apps: domains.has("apps"), active: procVisible}
 
@@ -445,8 +470,8 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	}
 
 	model := tui.New(tui.Options{Feeds: f, Actions: actions,
-		Hostname: readTrim(filepath.Join(o.procRoot, "sys/kernel/hostname")), Interval: o.interval,
-		ProcVisible: procVisible})
+		Hostname: readTrim(filepath.Join(o.procRoot, "sys", "kernel", "hostname")), Interval: o.interval,
+		ProcVisible: procVisible, GPUVisible: gpuVisible})
 	_, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
 
 	// Stop the collectors and WAIT for them before tearing down the device
@@ -464,10 +489,7 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) {
 	// stops the signal pumps; godbus answers in-flight calls with an error.
 	service.Close(src.svc)
 
-	if runErr != nil {
-		fmt.Fprintln(os.Stderr, runErr)
-		os.Exit(1)
-	}
+	return runErr
 }
 
 // feedGroup tracks the per-domain goroutines so teardown can wait for them.
@@ -476,16 +498,14 @@ type feedGroup struct {
 }
 
 func (g *feedGroup) start(fn func()) {
-	g.wg.Add(1)
-	go func() {
-		defer g.wg.Done()
+	g.wg.Go(func() {
 		defer func() {
 			if r := recover(); r != nil {
 				fmt.Fprintf(os.Stderr, "mcmon: feed goroutine panicked: %v\n", r)
 			}
 		}()
 		fn()
-	}()
+	})
 }
 
 // wait blocks until every runner has returned, or the timeout expires.
@@ -511,9 +531,9 @@ type gpuStore struct {
 	baseEvery int // the user's --gpu-proc-every, never silently discarded
 }
 
-// idleSweepEvery thins the fdinfo walk when no tab displays per-process GPU
-// data (Processes, Apps, or the GPU detail pane's top list). It is a floor on
-// top of the user's cadence, not a replacement for it.
+// idleSweepEvery thins the fdinfo walk when no tab displays GPU utilisation or
+// per-process GPU data (only Services does that). It is a floor on top of the
+// user's cadence, not a replacement for it.
 const idleSweepEvery = 5
 
 func (g *gpuStore) Name() string { return "gpu" }

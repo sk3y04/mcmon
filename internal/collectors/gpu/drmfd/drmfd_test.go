@@ -161,7 +161,34 @@ func TestClientJoinsMidInterval(t *testing.T) {
 	}
 }
 
-func TestCounterRegressionKeepsBaseline(t *testing.T) {
+// TestXeFrozenTotalCyclesReportsZero is the regression test for stale cycle
+// percentages: when the GPU timestamp does not advance (idle GPU) the cycle
+// formula is 0, and the previous value must not be carried forward.
+func TestXeFrozenTotalCyclesReportsZero(t *testing.T) {
+	tr := NewTracker()
+	t0 := time.Unix(100, 0)
+	rec := func(cycles, total uint64) Record {
+		return Record{Driver: "xe", PDev: "0000:03:00.0", ClientID: 1, HasClientID: true,
+			Cycles: map[string]uint64{"rcs": cycles}, TotalCycles: map[string]uint64{"rcs": total}}
+	}
+	tr.Observe(t0, 1, rec(0, 1000))
+	tr.EndCycle()
+	if res := tr.Observe(t0.Add(time.Second), 1, rec(500, 2000)); !near(res.Pct["rcs"], 50) {
+		t.Fatalf("first interval = %v, want 50", res.Pct["rcs"])
+	}
+	tr.EndCycle()
+	// ΔT == 0 but the client's cycle counter moved: the ratio is undefined and
+	// the spec says busy% = 0. The old code reused the previous 50%.
+	res := tr.Observe(t0.Add(2*time.Second), 1, rec(1500, 2000))
+	if !res.Valid {
+		t.Fatal("frozen total must still produce a valid sample")
+	}
+	if !near(res.Pct["rcs"], 0) {
+		t.Fatalf("frozen total reported stale pct = %v, want 0", res.Pct["rcs"])
+	}
+}
+
+func TestCounterRegressionRebases(t *testing.T) {
 	tr := NewTracker()
 	t0 := time.Unix(100, 0)
 	r0, r1 := load(t, "i915_t0.txt"), load(t, "i915_t1.txt")
@@ -173,15 +200,47 @@ func TestCounterRegressionKeepsBaseline(t *testing.T) {
 	back.EngineNS = map[string]uint64{"render": 1_000_000_000, "video": 1_500_000_000}
 	res := tr.Observe(t0.Add(2*time.Second), 10, back) // render went backwards
 	if !res.Valid || !near(res.Pct["render"], 50) {
-		t.Fatalf("regression must carry previous pct: %+v", res)
+		t.Fatalf("regression must carry previous pct for one interval: %+v", res)
 	}
 	tr.EndCycle()
 	ok := r1
 	ok.EngineNS = map[string]uint64{"render": 2_000_000_000, "video": 2_500_000_000}
 	res = tr.Observe(t0.Add(3*time.Second), 10, ok)
-	// baseline stayed at t0+1s (render 1.5e9): (2.0e9-1.5e9)/2e9 s = 25 %
-	if !near(res.Pct["render"], 25) {
-		t.Fatalf("pct after recovery = %v", res.Pct)
+	// The baseline was rebased at t0+2s (render 1.0e9), so this interval is
+	// (2.0e9-1.0e9)/1e9 s = 100 %, not a multi-second average.
+	if !near(res.Pct["render"], 100) {
+		t.Fatalf("pct after rebase = %v, want 100", res.Pct)
+	}
+}
+
+// TestXeResetRebasesInsteadOfSticking pins the fix for a GPU reset: the 64-bit
+// cycle/total counters drop to zero while the device is immediately busy again.
+// The tracker must carry the pre-reset value for at most one interval and then
+// report the new rate, not wait until the counter climbs past the old baseline.
+func TestXeResetRebasesInsteadOfSticking(t *testing.T) {
+	tr := NewTracker()
+	t0 := time.Unix(100, 0)
+	const oldTotal = uint64(5_000_000_000_000) // a long-uptime GPU timestamp
+	rec := func(cycles, total uint64) Record {
+		return Record{Driver: "xe", PDev: "0000:43:00.0", ClientID: 9, HasClientID: true,
+			Cycles: map[string]uint64{"rcs": cycles}, TotalCycles: map[string]uint64{"rcs": total}}
+	}
+	tr.Observe(t0, 1, rec(0, oldTotal))
+	tr.EndCycle()
+	if res := tr.Observe(t0.Add(time.Second), 1, rec(500_000_000, oldTotal+1_000_000_000)); !near(res.Pct["rcs"], 50) {
+		t.Fatalf("pre-reset pct = %v, want 50", res.Pct["rcs"])
+	}
+	tr.EndCycle()
+	// Device reset: counters restart at zero.
+	res := tr.Observe(t0.Add(2*time.Second), 1, rec(0, 0))
+	if !res.Valid || !near(res.Pct["rcs"], 50) {
+		t.Fatalf("reset interval should carry the last pct once: %+v", res)
+	}
+	tr.EndCycle()
+	// One second later the GPU is 100 % busy again, measured from zero.
+	res = tr.Observe(t0.Add(3*time.Second), 1, rec(1_000_000_000, 1_000_000_000))
+	if !res.Valid || !near(res.Pct["rcs"], 100) {
+		t.Fatalf("post-reset pct = %v, want 100 (baseline not rebased)", res.Pct["rcs"])
 	}
 }
 

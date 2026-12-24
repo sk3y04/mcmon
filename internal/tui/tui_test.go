@@ -16,9 +16,17 @@ import (
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
-// synthetic returns a deterministic data set for the view tests.
-func synthetic() (models.CPUSnapshot, models.MemorySnapshot, []models.DiskSnapshot,
-	[]models.NetSnapshot, []models.GPUSnapshot, models.ProcessTable, []models.Service) {
+type syntheticData struct {
+	cpu   models.CPUSnapshot
+	mem   models.MemorySnapshot
+	disks []models.DiskSnapshot
+	nets  []models.NetSnapshot
+	gpus  []models.GPUSnapshot
+	table models.ProcessTable
+	svcs  []models.Service
+}
+
+func synthetic() syntheticData {
 	cpu := models.CPUSnapshot{
 		Name: "AMD Ryzen 9 7950X", Sockets: 1, LogicalCPUs: 4,
 		UtilizationPct: 37.5, KernelPct: 12.5,
@@ -114,7 +122,7 @@ func synthetic() (models.CPUSnapshot, models.MemorySnapshot, []models.DiskSnapsh
 			// MainPID 10's subtree: gnome-shell + gnome-helper.
 			Usage: models.Some(models.UsageStats{CPUPct: 5, MemoryBytes: 350 << 20, GPUPct: 22, GPUMemBytes: 2 << 30})},
 	}
-	return cpu, mem, disks, nets, gpus, table, svcs
+	return syntheticData{cpu: cpu, mem: mem, disks: disks, nets: nets, gpus: gpus, table: table, svcs: svcs}
 }
 
 const hostname = "testhost"
@@ -123,13 +131,13 @@ const hostname = "testhost"
 func newTestModel(t *testing.T, w, h int) Model {
 	t.Helper()
 	t.Setenv("NO_COLOR", "1")
-	cpu, mem, disks, nets, gpus, table, svcs := synthetic()
+	s := synthetic()
 	m := New(Options{Hostname: hostname, Interval: time.Second})
 	m.width, m.height = w, h
-	m.cpu, m.mem, m.disks, m.nets, m.gpus = cpu, mem, disks, nets, gpus
-	m.table, m.svcs = table, svcs
-	m.uptime = cpu.UptimeSeconds
-	for i := 0; i < 30; i++ {
+	m.cpu, m.mem, m.disks, m.nets, m.gpus = s.cpu, s.mem, s.disks, s.nets, s.gpus
+	m.table, m.svcs = s.table, s.svcs
+	m.uptime = s.cpu.UptimeSeconds
+	for range 30 {
 		m.pushRings("cpu", "mem", "disk", "net", "gpu")
 	}
 	m.clampSelection()
@@ -220,20 +228,14 @@ func TestSelectionStableAcrossRefresh(t *testing.T) {
 		t.Fatal("no selection")
 	}
 	// A new process appears and the tree is re-rendered.
-	cpu, mem, disks, nets, gpus, table, svcs := synthetic()
-	table.Procs[99] = &models.Process{PID: 99, Parent: 1, Name: "newproc",
+	s := synthetic()
+	s.table.Procs[99] = &models.Process{PID: 99, Parent: 1, Name: "newproc",
 		Usage: models.UsageStats{CPUPct: 9}}
-	table.Procs[1].Children = append(table.Procs[1].Children, 99)
-	m, _ = update(m, ProcMsg{Snap: table})
+	s.table.Procs[1].Children = append(s.table.Procs[1].Children, 99)
+	m, _ = update(m, ProcMsg{Snap: s.table})
 	if m.procs.selKey != sel {
 		t.Fatalf("selection moved: %q -> %q", sel, m.procs.selKey)
 	}
-	_ = cpu
-	_ = mem
-	_ = disks
-	_ = nets
-	_ = gpus
-	_ = svcs
 }
 
 // update feeds a tea.Msg and returns the model.
@@ -265,7 +267,7 @@ func TestTerminalTooSmall(t *testing.T) {
 
 func TestWidthAndHeightInvariants(t *testing.T) {
 	for _, size := range [][2]int{{120, 40}, {80, 24}, {100, 60}, {60, 20}, {120, 70}, {101, 49}, {110, 40}} {
-		for tab := 0; tab < tabCount; tab++ {
+		for tab := range tabCount {
 			m := newTestModel(t, size[0], size[1])
 			m.tab = tab
 			out := m.render()
@@ -354,11 +356,11 @@ func TestGoldenViews(t *testing.T) {
 		_ = os.MkdirAll("testdata/golden", 0o755)
 	}
 	for _, size := range [][2]int{{120, 40}, {80, 24}, {100, 50}} {
-		for tab := 0; tab < tabCount; tab++ {
+		for tab := range tabCount {
 			m := newTestModel(t, size[0], size[1])
 			m.tab = tab
 			name := fmt.Sprintf("%s_%dx%d.txt", strings.ToLower(tabNames[tab]), size[0], size[1])
-			path := filepath.Join("testdata/golden", name)
+			path := filepath.Join("testdata", "golden", name)
 			got := m.render()
 			if os.Getenv("UPDATE_GOLDEN") == "1" {
 				if err := os.WriteFile(path, []byte(got), 0o644); err != nil {
@@ -430,7 +432,7 @@ func TestMergedProcessStats(t *testing.T) {
 func TestAppsSigkillSendsSigkill(t *testing.T) {
 	var got []string
 	m := newTestModel(t, 120, 40)
-	m.opts.Actions.Kill = func(pid uint32, sig string, startTicks uint64) error {
+	m.opts.Actions.Kill = func(pid uint32, sig string, _ uint64) error {
 		got = append(got, fmt.Sprintf("%d:%s", pid, sig))
 		return nil
 	}
@@ -460,7 +462,7 @@ func TestAppsSigkillSendsSigkill(t *testing.T) {
 func TestAppsSigtermSendsSigterm(t *testing.T) {
 	var got []string
 	m := newTestModel(t, 120, 40)
-	m.opts.Actions.Kill = func(pid uint32, sig string, startTicks uint64) error {
+	m.opts.Actions.Kill = func(_ uint32, sig string, _ uint64) error {
 		got = append(got, sig)
 		return nil
 	}
@@ -499,13 +501,13 @@ func TestMissingKillActionDoesNotPanic(t *testing.T) {
 // TestRingCadencePerDomain is the regression test for pushRings running on
 // every domain message: a CPU sample must not advance disk or GPU rings.
 func TestRingCadencePerDomain(t *testing.T) {
-	cpu, mem, disks, nets, gpus, table, _ := synthetic()
+	s := synthetic()
 	m := New(Options{Hostname: hostname, Interval: time.Second})
 	m.width, m.height = 120, 40
-	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = cpu, mem, disks, nets, gpus, table
+	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = s.cpu, s.mem, s.disks, s.nets, s.gpus, s.table
 
-	for i := 0; i < 3; i++ {
-		next, _ := m.Update(CPUMsg{Snap: cpu})
+	for range 3 {
+		next, _ := m.Update(CPUMsg{Snap: s.cpu})
 		m = next.(Model)
 	}
 	if got := len(m.rings["cpu"].Values()); got != 3 {
@@ -514,7 +516,7 @@ func TestRingCadencePerDomain(t *testing.T) {
 	if r := m.rings["disk:nvme0n1"]; r != nil && len(r.Values()) != 0 {
 		t.Fatalf("disk ring advanced on CPU messages: %d samples", len(r.Values()))
 	}
-	next, _ := m.Update(DiskMsg{Snap: disks})
+	next, _ := m.Update(DiskMsg{Snap: s.disks})
 	m = next.(Model)
 	if got := len(m.rings["disk:nvme0n1"].Values()); got != 1 {
 		t.Fatalf("disk ring has %d samples after 1 disk message, want 1", got)
@@ -527,11 +529,11 @@ func TestRingCadencePerDomain(t *testing.T) {
 // TestDetailGraphsPresent checks the graphs the spec requires in the detail
 // panes: disk read/write and GPU VRAM/GTT, not only the headline series.
 func TestDetailGraphsPresent(t *testing.T) {
-	cpu, mem, disks, nets, gpus, table, _ := synthetic()
+	s := synthetic()
 	m := New(Options{Hostname: hostname, Interval: time.Second})
 	m.width, m.height = 120, 40
-	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = cpu, mem, disks, nets, gpus, table
-	for i := 0; i < 3; i++ {
+	m.cpu, m.mem, m.disks, m.nets, m.gpus, m.table = s.cpu, s.mem, s.disks, s.nets, s.gpus, s.table
+	for range 3 {
 		m.pushRings("disk", "net", "gpu")
 	}
 
@@ -571,7 +573,7 @@ func TestSelectionMarkerVisibleWithoutColour(t *testing.T) {
 	m.procs.selKey = "10:100"
 	body := m.renderProcesses()
 	found := false
-	for _, line := range strings.Split(body, "\n") {
+	for line := range strings.SplitSeq(body, "\n") {
 		if strings.HasPrefix(line, "> ") {
 			found = true
 			if !strings.Contains(line, "gnome-shell") {

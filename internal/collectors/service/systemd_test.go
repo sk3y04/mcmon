@@ -60,9 +60,9 @@ func unit(name, load, active, path string) unitInfo {
 	return unitInfo{Name: name, LoadState: load, ActiveState: active, ObjectPath: path}
 }
 
-func newTestCollector(f *fakeAPI, scope models.ServiceScope) *systemdCollector {
+func newTestCollector(f *fakeAPI) *systemdCollector {
 	c := newCollector()
-	c.addBackend(&backend{api: f, scope: scope, busID: "test-bus"})
+	c.addBackend(&backend{api: f, scope: models.ScopeSystem, busID: "test-bus"})
 	c.Start()
 	return c
 }
@@ -92,7 +92,7 @@ func TestScenarioA(t *testing.T) {
 	f.props["/org/freedesktop/systemd1/unit/sshd_2eservice"] = unitProps{
 		ActiveState: "active", MainPID: 812,
 	}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	svcs, err := c.Collect(context.Background(), time.Unix(0, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -133,7 +133,7 @@ func TestScenarioBFallbackListUnits(t *testing.T) {
 		unit("ghost.service", "not-found", "inactive", "/u/ghost"),
 		unit("tmp.mount", "loaded", "active", "/u/tmp"),
 	}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	svcs, _ := c.Collect(context.Background(), time.Unix(0, 0))
 	m := byName(svcs)
 	if len(m) != 4 {
@@ -158,15 +158,21 @@ func TestScenarioCSubscribeFailure(t *testing.T) {
 	f.subscribeErr = context.DeadlineExceeded
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
-	c := newTestCollector(f, models.ScopeSystem)
-	c.Collect(context.Background(), time.Unix(0, 0))
+	c := newTestCollector(f)
+	if _, err := c.Collect(context.Background(), time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
 	// Without signals the re-list is throttled: a monitor must not spend a
 	// second on D-Bus every tick just because Subscribe failed.
-	c.Collect(context.Background(), time.Unix(1, 0))
+	if _, err := c.Collect(context.Background(), time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	if f.listByNamesCalls != 1 {
 		t.Fatalf("unsubscribed refresh was not throttled: %d listings in 1 s", f.listByNamesCalls)
 	}
-	c.Collect(context.Background(), time.Unix(31, 0))
+	if _, err := c.Collect(context.Background(), time.Unix(31, 0)); err != nil {
+		t.Fatal(err)
+	}
 	if f.listByNamesCalls != 2 {
 		t.Fatalf("unsubscribed refresh did not resume after the interval: %d listings", f.listByNamesCalls)
 	}
@@ -186,9 +192,11 @@ func TestScenarioDPropertiesChanged(t *testing.T) {
 	f := newFake()
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	ctx := context.Background()
-	c.Collect(ctx, time.Unix(0, 0))
+	if _, err := c.Collect(ctx, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
 	before := f.listByNamesCalls
 
 	f.sigs <- busSignal{Kind: signalProps, Path: "/u/sshd",
@@ -205,10 +213,10 @@ func TestScenarioDPropertiesChanged(t *testing.T) {
 
 func TestScenarioEIDsDifferByScope(t *testing.T) {
 	path := "/org/freedesktop/systemd1/unit/sshd_2eservice"
-	if ServiceID(models.ScopeSystem, path) == ServiceID(models.ScopeUser, path) {
+	if UnitID(models.ScopeSystem, path) == UnitID(models.ScopeUser, path) {
 		t.Fatal("system and user units with the same path must have different ids")
 	}
-	sysID := ServiceID(models.ScopeSystem, path)
+	sysID := UnitID(models.ScopeSystem, path)
 	if sysID == 0 {
 		t.Error("id must never be zero")
 	}
@@ -218,12 +226,16 @@ func TestReloadSignalTriggersFullRefresh(t *testing.T) {
 	f := newFake()
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	ctx := context.Background()
-	c.Collect(ctx, time.Unix(0, 0))
+	if _, err := c.Collect(ctx, time.Unix(0, 0)); err != nil {
+		t.Fatal(err)
+	}
 	f.sigs <- busSignal{Kind: signalReload}
 	f.byNames = append(f.byNames, unit("new.service", "loaded", "inactive", "/u/new"))
-	c.Collect(ctx, time.Unix(1, 0))
+	if _, err := c.Collect(ctx, time.Unix(1, 0)); err != nil {
+		t.Fatal(err)
+	}
 	if f.listByNamesCalls != 2 {
 		t.Fatalf("reload must force a full refresh: %d", f.listByNamesCalls)
 	}
@@ -244,7 +256,7 @@ func TestUnitDisappears(t *testing.T) {
 		unit("a.service", "loaded", "active", "/u/a"),
 		unit("b.service", "loaded", "active", "/u/b"),
 	}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	ctx := context.Background()
 	svcs, _ := c.Collect(ctx, time.Unix(0, 0))
 	if len(svcs) != 2 {
@@ -263,7 +275,7 @@ func TestEnabledStates(t *testing.T) {
 		f := newFake()
 		f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/x.service", State: state}}
 		f.byNames = []unitInfo{unit("x.service", "loaded", "inactive", "/u/x")}
-		c := newTestCollector(f, models.ScopeSystem)
+		c := newTestCollector(f)
 		svcs, _ := c.Collect(context.Background(), time.Unix(0, 0))
 		if len(svcs) != 1 || svcs[0].Enabled {
 			t.Errorf("state %q must not be enabled: %+v", state, svcs)
@@ -275,7 +287,7 @@ func TestDoMapsActions(t *testing.T) {
 	f := newFake()
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/x.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("x.service", "loaded", "active", "/u/x")}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	if err := c.Do(context.Background(), models.Service{Name: "x.service", Scope: models.ScopeSystem}, ActionRestart); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +312,7 @@ func TestInstanceUnitUsesTemplateUnitFile(t *testing.T) {
 		unit("getty@tty1.service", "loaded", "active", "/u/getty1"),
 		unit("sshd.service", "loaded", "inactive", "/u/sshd"),
 	}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	svcs, err := c.Collect(context.Background(), time.Unix(0, 0))
 	if err != nil {
 		t.Fatal(err)
@@ -330,7 +342,7 @@ func TestUnsubscribedRefreshPicksUpProperties(t *testing.T) {
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
 	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	if got := byName(mustCollect(t, c, time.Unix(0, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
 		t.Fatalf("first sample pid = %d, want 100", got.PID.Or(0))
 	}
@@ -353,7 +365,7 @@ func TestOverflowReconcileRereadsProperties(t *testing.T) {
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
 	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	if got := byName(mustCollect(t, c, time.Unix(0, 0)))["sshd.service"]; got.PID.Or(0) != 100 {
 		t.Fatalf("first pid = %d", got.PID.Or(0))
 	}
@@ -377,7 +389,7 @@ func TestSubscribedBackstopReconciles(t *testing.T) {
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
 	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 100}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	mustCollect(t, c, time.Unix(0, 0))
 	f.props["/u/sshd"] = unitProps{ActiveState: "active", MainPID: 300}
 	// Inside the window: cached, no re-list.
@@ -397,7 +409,7 @@ func TestUnitChurnDebounced(t *testing.T) {
 	f := newFake()
 	f.files = []unitFileInfo{{Path: "/usr/lib/systemd/system/sshd.service", State: "enabled"}}
 	f.byNames = []unitInfo{unit("sshd.service", "loaded", "active", "/u/sshd")}
-	c := newTestCollector(f, models.ScopeSystem)
+	c := newTestCollector(f)
 	mustCollect(t, c, time.Unix(0, 0))
 	before := f.listByNamesCalls
 

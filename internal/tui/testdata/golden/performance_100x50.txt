@@ -1,4 +1,4 @@
- 1 Performance  2 Apps  3 Processes  4 Services                           testhost  up 3d 4h 5m  1s 
+ [1 Performance]  2 Apps  3 Processes  4 Services                       testhost · up 3d 4h 5m · 1s 
 ╭─ CPU  AMD Ryzen 9 7950X ─────────────────────────────────────────────────────────────────────────╮
 │utilization 37.5 %                               epp         balance_performance                  │
 │kernel      12.5 %                               temp        61.5 °C                              │
@@ -47,4 +47,4 @@
 │                                                                                                  │
 │                                                                                                  │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
-1-4 tabs · h/l device · j/k · o overview · v virtual · z zfs · i idle · / filter · ? help · q quit
+1-4 tabs · h/l device · j/k · o overview · v virtual · z zfs · i idle · / filter · p pause · ? help…

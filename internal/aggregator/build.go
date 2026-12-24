@@ -22,11 +22,9 @@ import (
 // models package doc. The caller must not share procs with another goroutine
 // while Build runs.
 func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *appmatch.Matcher, now time.Time) (table models.ProcessTable, dedupe bool) {
-	// 1. GPU merge: a straight sum across all vendors and devices, no clamp
-	// (spec 1.10). Encode/decode stay in the per-GPU process list only.
-	//
-	// The GPU fields are OWNED by Build and recomputed from zero on every call:
-	// without the reset, building twice from the same process map doubles them.
+	// GPU usage is summed across all vendors and devices without clamping
+	// (encode/decode remain per-GPU only). Recomputed from zero on every call so
+	// repeated invocations over the same map remain idempotent.
 	for _, p := range procs {
 		if p == nil {
 			continue
@@ -47,12 +45,10 @@ func Build(procs map[uint32]*models.Process, gpus []models.GPUSnapshot, apps *ap
 		return table, false
 	}
 
-	// 2. App matching.
 	matched := apps.Match(procs)
 
-	// 3. Per-app primary PIDs and merged usage. The shared-visited pass also
-	// detects whether de-duplication changed a total; the exact naive total
-	// is only recomputed in the rare overlap case.
+	// The shared-visited pass detects whether de-duplication changed a total;
+	// the naive total is recomputed only when overlap exists.
 	for i := range matched {
 		a := &matched[i]
 		var naive models.UsageStats

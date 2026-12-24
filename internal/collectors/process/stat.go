@@ -2,7 +2,11 @@
 // status (hybrid PSS), io, cmdline, exe, task counts and the children map.
 package process
 
-import "github.com/sk3y04/mcmon/internal/models"
+import (
+	"slices"
+
+	"github.com/sk3y04/mcmon/internal/models"
+)
 
 // statInfo is the subset of /proc/<pid>/stat the collector needs.
 type statInfo struct {
@@ -19,17 +23,17 @@ type statInfo struct {
 // spaces and parentheses, then walks the remaining fields by position without
 // allocating a slice.
 func parseStat(b []byte) (statInfo, bool) {
-	open := indexByte(b, '(')
-	close := lastIndexByte(b, ')')
-	if open < 0 || close < open {
+	openIdx := indexByte(b, '(')
+	closeIdx := lastIndexByte(b, ')')
+	if openIdx < 0 || closeIdx < openIdx {
 		return statInfo{}, false
 	}
-	pid, ok := parseUint(trimSpace(b[:open]))
+	pid, ok := parseUint(trimSpace(b[:openIdx]))
 	if !ok {
 		return statInfo{}, false
 	}
-	s := statInfo{pid: uint32(pid), comm: string(b[open+1 : close])}
-	rest := b[close+1:]
+	s := statInfo{pid: uint32(pid), comm: string(b[openIdx+1 : closeIdx])}
+	rest := b[closeIdx+1:]
 	field := 0
 	for i := 0; i < len(rest); {
 		for i < len(rest) && isSpace(rest[i]) {
@@ -110,8 +114,8 @@ func indexByte(b []byte, c byte) int {
 }
 
 func lastIndexByte(b []byte, c byte) int {
-	for i := len(b) - 1; i >= 0; i-- {
-		if b[i] == c {
+	for i, v := range slices.Backward(b) {
+		if v == c {
 			return i
 		}
 	}

@@ -64,7 +64,7 @@ func ReadFloatScaled(path string, scale float64) models.Opt[float64] {
 // FindHwmon returns the first hwmon* directory under deviceDir whose name file
 // equals wantName. Directories are always looked up by name, never by number.
 func FindHwmon(deviceDir, wantName string) (string, bool) {
-	dirs, _ := filepath.Glob(filepath.Join(deviceDir, "hwmon/hwmon*"))
+	dirs, _ := filepath.Glob(filepath.Join(deviceDir, "hwmon", "hwmon*"))
 	for _, d := range dirs {
 		if n := ReadString(filepath.Join(d, "name")); n.OK && n.V == wantName {
 			return d, true

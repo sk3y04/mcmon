@@ -29,7 +29,7 @@ type DRMDevice struct {
 
 // EnumerateDRM lists card nodes. Connectors such as card0-DP-1 are skipped.
 func EnumerateDRM(sysRoot string) ([]DRMDevice, error) {
-	dir := filepath.Join(sysRoot, "class/drm")
+	dir := filepath.Join(sysRoot, "class", "drm")
 	ents, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -65,8 +65,8 @@ func EnumerateDRM(sysRoot string) ([]DRMDevice, error) {
 		if v := ReadString(filepath.Join(devDir, "enable")); v.OK && v.V == "0" {
 			d.Enable = false
 		}
-		if nodes, _ := filepath.Glob(filepath.Join(devDir, "drm/renderD*")); len(nodes) > 0 {
-			d.RenderNode = models.Some(filepath.Join("/dev/dri", filepath.Base(nodes[0])))
+		if nodes, _ := filepath.Glob(filepath.Join(devDir, "drm", "renderD*")); len(nodes) > 0 {
+			d.RenderNode = models.Some("/dev/dri/" + filepath.Base(nodes[0]))
 		}
 		out = append(out, d)
 	}
@@ -99,7 +99,7 @@ func ueventValue(dir, key string) string {
 	if err != nil {
 		return ""
 	}
-	for _, line := range strings.Split(string(b), "\n") {
+	for line := range strings.SplitSeq(string(b), "\n") {
 		if strings.HasPrefix(line, key+"=") {
 			return strings.TrimSpace(line[len(key)+1:])
 		}
@@ -108,7 +108,7 @@ func ueventValue(dir, key string) string {
 }
 
 // pciIDs reads vendor/device from the device files, falling back to uevent.
-func pciIDs(devDir string) (uint16, uint16, bool) {
+func pciIDs(devDir string) (vid, did uint16, ok bool) {
 	if v := ReadString(filepath.Join(devDir, "vendor")); v.OK {
 		if d := ReadString(filepath.Join(devDir, "device")); d.OK {
 			vid, err1 := ParseHex16(v.V)
@@ -152,7 +152,7 @@ type PCIeLinkInfo struct {
 // skipped in favour of the first non-trivial link further up (spec 1.8), and
 // both maxima are discarded when they contradict the current values.
 func PCIeLink(sysRoot, pdev string) PCIeLinkInfo {
-	start := filepath.Join(sysRoot, "bus/pci/devices", pdev)
+	start := filepath.Join(sysRoot, "bus", "pci", "devices", pdev)
 	dir := start
 	if r, err := filepath.EvalSymlinks(start); err == nil {
 		dir = r

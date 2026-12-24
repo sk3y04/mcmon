@@ -3,15 +3,17 @@ package process
 import (
 	"context"
 	"fmt"
-	"github.com/sk3y04/mcmon/internal/fsutil"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 
 	"github.com/sk3y04/mcmon/internal/models"
 )
@@ -28,10 +30,12 @@ type Options struct {
 	CPUScale string // "machine" (default) or "core"
 }
 
-// procStatic caches the process fields that only change when a PID is reused:
-// cmdline, exe and thread count. They are re-read when starttime changes.
+// procStatic caches the process fields that only change when a PID is reused
+// or calls execve: cmdline, exe, and thread count. They are re-read whenever
+// starttime or comm changes (execve preserves starttime on Linux).
 type procStatic struct {
 	startTicks uint64
+	comm       string
 	cmd        []string
 	exe        string
 	tasks      uint32
@@ -89,10 +93,7 @@ func New(o Options) *Collector {
 	}
 	w := o.Workers
 	if w <= 0 {
-		w = runtime.GOMAXPROCS(0)
-		if w > 4 {
-			w = 4
-		}
+		w = min(runtime.GOMAXPROCS(0), 4)
 	}
 	if w < 1 {
 		w = 1
@@ -113,6 +114,7 @@ func New(o Options) *Collector {
 	}
 }
 
+// Name implements collectors.Collector.
 func (*Collector) Name() string { return "process" }
 
 // StartTicks reads field 22 (starttime) of <procRoot>/<pid>/stat. It is the
@@ -154,17 +156,11 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 	c.tick++
 	c.shortPIDs, c.eaccesIO = 0, 0
 
-	workers := c.workers
-	if workers > len(pids) {
-		workers = len(pids)
-	}
-	if workers < 1 {
-		workers = 1
-	}
+	workers := max(min(c.workers, len(pids)), 1)
 	parts := make([]map[uint32]*models.Process, workers)
 	next := make([]map[uint32]prevStat, workers)
 	var wg sync.WaitGroup
-	for w := 0; w < workers; w++ {
+	for w := range workers {
 		lo := w * len(pids) / workers
 		hi := (w + 1) * len(pids) / workers
 		wg.Add(1)
@@ -178,12 +174,8 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 	out := make(map[uint32]*models.Process, len(pids))
 	prev := make(map[uint32]prevStat, len(pids))
 	for w := range parts {
-		for pid, p := range parts[w] {
-			out[pid] = p
-		}
-		for pid, s := range next[w] {
-			prev[pid] = s
-		}
+		maps.Copy(out, parts[w])
+		maps.Copy(prev, next[w])
 	}
 	c.attachChildren(out)
 	c.rebuildStatic(out)
@@ -198,9 +190,9 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 	return out, nil
 }
 
-func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Time) (map[uint32]*models.Process, map[uint32]prevStat) {
-	out := make(map[uint32]*models.Process, len(pids))
-	next := make(map[uint32]prevStat, len(pids))
+func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Time) (out map[uint32]*models.Process, next map[uint32]prevStat) {
+	out = make(map[uint32]*models.Process, len(pids))
+	next = make(map[uint32]prevStat, len(pids))
 	for _, pid := range pids {
 		if ctx.Err() != nil {
 			return out, next
@@ -241,7 +233,7 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 		State:      si.state,
 		StartTicks: si.starttime,
 	}
-	if cached, ok := c.static[pid]; ok && cached.startTicks == si.starttime {
+	if cached, ok := c.static[pid]; ok && cached.startTicks == si.starttime && cached.comm == si.comm {
 		p.Cmd, p.Exe, p.TaskCount = cached.cmd, cached.exe, cached.tasks
 	} else {
 		p.Cmd = readCmdline(base)
@@ -313,12 +305,12 @@ func (c *Collector) cpuPct(si statInfo, prev prevStat, elapsed float64) float64 
 	}
 	ms := float64(dJiffies) * 1000 / clockTicks
 	pct := ms / (elapsed * 1000) * 100
-	max := float64(c.ncpu) * 100
-	if max <= 0 {
-		max = 100
+	pctCap := float64(c.ncpu) * 100
+	if pctCap <= 0 {
+		pctCap = 100
 	}
-	if pct > max {
-		pct = max
+	if pct > pctCap {
+		pct = pctCap
 	}
 	if c.cpuScale == "machine" && c.ncpu > 0 {
 		pct /= float64(c.ncpu)
@@ -330,8 +322,14 @@ func (c *Collector) cpuPct(si statInfo, prev prevStat, elapsed float64) float64 
 func (c *Collector) rebuildStatic(procs map[uint32]*models.Process) {
 	next := make(map[uint32]procStatic, len(procs))
 	for pid, p := range procs {
-		next[pid] = procStatic{startTicks: p.StartTicks, cmd: p.Cmd, exe: p.Exe,
-			tasks: p.TaskCount, pidStr: strconv.FormatUint(uint64(pid), 10)}
+		next[pid] = procStatic{
+			startTicks: p.StartTicks,
+			comm:       p.Name,
+			cmd:        p.Cmd,
+			exe:        p.Exe,
+			tasks:      p.TaskCount,
+			pidStr:     strconv.FormatUint(uint64(pid), 10),
+		}
 	}
 	c.static = next
 }
@@ -347,7 +345,7 @@ func (c *Collector) attachChildren(procs map[uint32]*models.Process) {
 	}
 	for _, p := range procs {
 		if len(p.Children) > 1 {
-			sort.Slice(p.Children, func(i, j int) bool { return p.Children[i] < p.Children[j] })
+			slices.Sort(p.Children)
 		}
 	}
 }
@@ -368,7 +366,7 @@ func (c *Collector) listPIDs() ([]uint32, error) {
 		}
 		out = append(out, uint32(v))
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i] < out[j] })
+	slices.Sort(out)
 	return out, nil
 }
 
@@ -390,10 +388,7 @@ func (c *Collector) cpuCount(now time.Time) int {
 func (c *Collector) countCPUs() int {
 	b, err := os.ReadFile(filepath.Join(c.procRoot, "stat"))
 	if err != nil {
-		n := runtime.NumCPU()
-		if n < 1 {
-			n = 1
-		}
+		n := max(runtime.NumCPU(), 1)
 		return n
 	}
 	n := 0
