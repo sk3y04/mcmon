@@ -3,7 +3,7 @@ BIN := mcmon
 
 # Release version: the nearest tag when building from a git checkout, so
 # `mcmon --version` identifies the build. Override with VERSION=... .
-VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v1.0.0)
+VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo v1.1.0)
 LDFLAGS := -X main.version=$(VERSION)
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin

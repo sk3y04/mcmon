@@ -5,6 +5,31 @@ All notable changes to `mcmon` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-25
+
+### Added
+
+- **Deterministic primary-GPU ranking**:
+  - Ordered detected GPUs so the primary display-driving GPU is placed at `GPU 0` using connected DRM outputs (`/sys/class/drm/card*-*/status == "connected"`), discrete-over-integrated preference, `boot_vga == 1`, and stable PCI BDF / DRM card tie-breaking.
+  - Matched NVIDIA NVML devices to DRM card nodes by PCI BDF so modesetting NVIDIA GPUs participate in display-output ranking.
+- **Clean GPU display names**:
+  - Added `NormalizeGPUName` to render concise GPU titles in Overview card headers, the Performance device list, and Inspector titles (stripping verbose `pci.ids` architecture codenames like `Navi 24 [...]` and server prefixes like `Xeon E3-1200 v3/...`) while preserving the raw device name in `--dump-json` and in the GPU detail inspector's `device` row.
+- **Overview top-processes toggle (`t`)**:
+  - Added `t` on Performance Overview to hide/show per-card `top processes` sections, allowing background `/proc` scanning and unnecessary per-process GPU work to pause while hidden.
+- **Collector & TUI benchmarks**:
+  - Added reproducible Go benchmarks (`-benchmem`) covering CPU, memory, disk, process, GPU (`amd`, `intel`, `drmfd`, `Registry`), and Bubble Tea `View()` rendering paths.
+
+### Changed
+
+- **0-based GPU indexing**:
+  - Switched all UI GPU labels and Overview card headers from 1-based (`GPU 1`, `GPU 2`) to 0-based (`GPU 0`, `GPU 1`) to align with Linux DRM (`/dev/dri/card0`) and standard GPU monitors, while preserving device selection and Overview focus by PCI address across updates.
+- **Baseline CPU & memory efficiency**:
+  - Cached hardware-immutable metadata, sensor/hwmon paths, PCIe ancestor bridge paths (`PCIeResolve`/`PCIeCurrentLink`), RAPL domains, absent optional subsystems (`zram`, ZFS `arcstats`, failed Intel memory ioctls), `mountinfo` (5 s), and multi-GPU ranking metadata instead of re-globbing and re-walking sysfs at 1 Hz.
+  - Replaced small-file `os.ReadFile` calls in `fsutil` with stack-buffered `unix.Open`/`Read`/`Close` and byte-level parsers across CPU, memory, disk, process, and `drmfd` collectors.
+  - Optimized `/proc` process scanning with per-worker scratch buffers, in-place static cache updates, byte-level `maps` parsing with path interning, per-`(pid, startTicks)` EACCES caching on `io`/`maps`, and gated `appmatch.Matcher` to run only when the Apps tab is visible.
+  - Skipped DRM `fdinfo` sweeps completely when no DRM backend is active (NVIDIA-only/headless hosts) or when per-process GPU attribution is unneeded and every active DRM GPU exposes a device-level utilization counter; skipped `/proc` readdir on non-full `fdinfo` sweeps.
+  - Fixed Bubble Tea value-receiver cache eviction via a pointer-backed `renderCache`, added full-frame `View()` caching for paused and off-tab updates, and replaced Overview's multi-build binary search with exact height calculation and a single card render pass.
+
 ## [1.0.0] - 2026-12-24
 
 First stable release of `mcmon`.
@@ -57,5 +82,6 @@ Initial public pre-release.
 - Stable `--dump-json` output (`schema_version: 1`) preserving the absent (`null`) vs zero (`0`) contract.
 - Fixture-driven test suite, golden-frame TUI tests, and CI/release workflows.
 
+[1.1.0]: https://github.com/sk3y04/mcmon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sk3y04/mcmon/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/sk3y04/mcmon/releases/tag/v0.1.0

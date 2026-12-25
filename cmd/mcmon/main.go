@@ -39,10 +39,10 @@ import (
 
 // version is injected at link time via -ldflags "-X main.version=...".
 // When empty, resolvedVersion falls back to Go module build info and then to
-// defaultVersion so `go install ...@v1.0.0` reports the tagged release version.
+// defaultVersion so `go install ...@v1.1.0` reports the tagged release version.
 var version = ""
 
-const defaultVersion = "1.0.0"
+const defaultVersion = "1.1.0"
 
 func resolvedVersion() string {
 	return resolveVersion(version, func() string {

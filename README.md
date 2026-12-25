@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.s
 Install a specific version or custom directory:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.sh | sh -s -- --version v1.0.0 --dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.sh | sh -s -- --version v1.1.0 --dir "$HOME/.local/bin"
 ```
 
 ### Prebuilt archives
@@ -59,15 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.s
 Download `mcmon-<version>-linux-amd64.tar.gz` or `mcmon-<version>-linux-arm64.tar.gz` (plus `SHA256SUMS`) from the [GitHub Releases](https://github.com/sk3y04/mcmon/releases/latest) page:
 
 ```sh
-tar -xzf mcmon-v1.0.0-linux-amd64.tar.gz
-sudo install -Dm755 mcmon-v1.0.0-linux-amd64/mcmon /usr/local/bin/mcmon
-sudo install -Dm644 mcmon-v1.0.0-linux-amd64/mcmon.1 /usr/local/share/man/man1/mcmon.1
+tar -xzf mcmon-v1.1.0-linux-amd64.tar.gz
+sudo install -Dm755 mcmon-v1.1.0-linux-amd64/mcmon /usr/local/bin/mcmon
+sudo install -Dm644 mcmon-v1.1.0-linux-amd64/mcmon.1 /usr/local/share/man/man1/mcmon.1
 ```
 
 ### With Go
 
 ```sh
-go install github.com/sk3y04/mcmon/cmd/mcmon@v1.0.0
+go install github.com/sk3y04/mcmon/cmd/mcmon@v1.1.0
 ```
 
 ### Build from source
@@ -134,7 +134,7 @@ man mcmon                      # installed man page
 | `enter` | Expand/collapse app, toggle service logs, or open card Detail |
 | `/` | Filter by name (or PID on Processes); `esc` clears, `ctrl+u` / `ctrl+w` edits |
 | `s` / `S` | Cycle sort column / reverse sort direction |
-| `t` / `m` | Processes: toggle tree/flat view, own/merged subtree stats |
+| `t` / `m` | Overview: hide/show top processes (`t`); Processes: toggle tree/flat view, own/merged subtree stats |
 | `v` or `space` | Toggle virtual/container network summary row |
 | `z` / `i` | Toggle ZFS member disks / hide idle devices |
 | `x` / `X` | Send `SIGTERM` / `SIGKILL` to selected process or app (confirmation + PID-reuse guard) |
@@ -244,7 +244,7 @@ The test suite is fixture-driven (`internal/testdata` and `internal/tui/testdata
 
 ## Hardware coverage
 
-`v1.0.0` is developed and verified on a Linux workstation with an AMD Threadripper PRO 5955WX, ZFS, two Intel Arc Pro B60s (`xe`), and an NVIDIA RTX 3090 (NVML). AMD GPUs, earlier Intel `i915` generations, and OpenRC are covered by unit tests and fixtures rather than live hardware. When a kernel interface is unavailable or changes, `mcmon` degrades the affected field to `null` with a warning rather than guessing.
+`v1.1.0` is developed and verified on a Linux workstation with an AMD Threadripper PRO 5955WX, ZFS, two Intel Arc Pro B60s (`xe`), and an NVIDIA RTX 3090 (NVML). AMD GPUs, earlier Intel `i915` generations, and OpenRC are covered by unit tests and fixtures rather than live hardware. When a kernel interface is unavailable or changes, `mcmon` degrades the affected field to `null` with a warning rather than guessing.
 
 ## License
 
