@@ -37,4 +37,4 @@
 │spark                                                                                   ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁│
 │                                                                                                                      │
 ╰──────────────────────────────────────────────────────────────────────────────────────────────────────────────────────╯
-1-4 tabs · h/j/k/l card · enter details · o details · wheel scroll · p pause · ? help · q quit
+1-4 tabs · h/j/k/l · e edit · v preset · c customize · o details · ? help · q quit

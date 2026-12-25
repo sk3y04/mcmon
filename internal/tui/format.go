@@ -125,7 +125,11 @@ func PadRight(s string, width int) string {
 	}
 	w := displayWidth(s)
 	if w > width {
-		s = Truncate(s, width)
+		if strings.ContainsRune(s, 0x1b) {
+			s = ansi.Truncate(s, width, "…")
+		} else {
+			s = Truncate(s, width)
+		}
 		w = displayWidth(s)
 	}
 	if w >= width {
@@ -158,7 +162,11 @@ func PadLeft(s string, width int) string {
 	}
 	w := displayWidth(s)
 	if w > width {
-		s = Truncate(s, width)
+		if strings.ContainsRune(s, 0x1b) {
+			s = ansi.Truncate(s, width, "…")
+		} else {
+			s = Truncate(s, width)
+		}
 		w = displayWidth(s)
 	}
 	if w >= width {

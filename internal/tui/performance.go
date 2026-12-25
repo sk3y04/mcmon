@@ -512,9 +512,9 @@ func (m Model) renderPerformance() string {
 		return clampLines(append(top, bottom...), m.width, totalH)
 	}
 
-	// The device list needs room for "GPU <n>  <name>  <driver>  <pci>" plus a
-	// 30-cell sparkline; two thirds of a wide terminal is the right split.
-	leftW := min(max(m.width*2/3, 46), 78)
+	// The device list needs room for a clean GPU label, a 12-cell value column
+	// ("1023.9 KiB/s") and a 30-cell sparkline.
+	leftW := min(max(m.width*2/3, 46), 80)
 	rightW := m.width - leftW - 1
 	if rightW < 12 {
 		rightW = 12
@@ -573,13 +573,14 @@ func (m Model) renderDeviceList(width, height int) []string {
 	}
 	end := min(start+height, len(rows))
 
+	const valueW = 12
 	sparkW := 30
-	if width < 58 {
+	if width < 60 {
 		sparkW = 14
 	}
-	// marker(2) + label + space + value(11) + space + sparkline + trailing
+	// marker(2) + label + space + value(12) + space + sparkline + trailing
 	// space, so the sparkline never touches the pane border.
-	labelW := max(width-sparkW-16, 6)
+	labelW := max(width-sparkW-valueW-5, 6)
 
 	out := make([]string, 0, end-start)
 	for _, r := range rows[start:end] {
@@ -592,9 +593,9 @@ func (m Model) renderDeviceList(width, height int) []string {
 				marker = "▾"
 			}
 			label := fmt.Sprintf("%s Virtual / Docker (%d)", marker, r.count)
+			rate := m.pal.rateStyle(r.rate).Render(PadLeft(FormatRate(r.rate), valueW))
 			line := "  " + PadRight(Truncate(label, labelW), labelW) + " " +
-				PadLeft(m.pal.rateStyle(r.rate).Render(FormatRate(r.rate)), 11) + " " +
-				strings.Repeat(" ", sparkW+1)
+				rate + " " + strings.Repeat(" ", sparkW+1)
 			out = append(out, PadRight(line, width))
 		default:
 			d := devs[r.dev]
@@ -609,14 +610,14 @@ func (m Model) renderDeviceList(width, height int) []string {
 			vals := m.ringValues(d.key)
 			var value, spark string
 			if isSel {
-				value = d.value
+				value = PadLeft(d.value, valueW)
 				spark = Spark(vals, sparkW, sparkMax(d.kind))
 			} else {
-				value = m.deviceValue(d)
+				value = m.deviceValue(d, valueW)
 				spark = m.pal.spark(vals, sparkW, sparkMax(d.kind), d.kind)
 			}
-			line := cursor + PadRight(Truncate(d.label, labelW), labelW) + " " +
-				PadLeft(value, 11) + " " + spark + " "
+			line := cursor + PadRight(m.deviceRowLabel(d, labelW), labelW) + " " +
+				value + " " + spark + " "
 			if isSel {
 				line = m.pal.sel.Render(PadRight(line, width))
 			} else {
@@ -628,13 +629,44 @@ func (m Model) renderDeviceList(width, height int) []string {
 	return out
 }
 
-// deviceValue colours a list row value by semantics: load colours for
-// percentages, cyan for live transfer rates, muted gray when idle.
-func (m Model) deviceValue(d perfDevice) string {
-	if d.kind == "net" || d.kind == "zfs" {
-		return m.pal.rateStyle(d.raw).Render(d.value)
+// deviceRowLabel formats a device row label for labelW cells. GPU rows keep
+// their normalized model name intact and append driver and PCI address only
+// when each fits completely, avoiding half-truncated suffixes like "RTX 309…".
+func (m Model) deviceRowLabel(d perfDevice, labelW int) string {
+	if d.kind != "gpu" {
+		return Truncate(d.label, labelW)
 	}
-	return m.pal.loadStyle(d.raw).Render(d.value)
+	for i, g := range m.gpus {
+		if g.Static.ID != d.id {
+			continue
+		}
+		out := fmt.Sprintf("GPU %d", i)
+		if name := gpuDisplayName(g.Static); name != "" {
+			out += "  " + name
+		}
+		if g.Static.Driver != "" {
+			if withDriver := out + "  " + g.Static.Driver; displayWidth(withDriver) <= labelW {
+				out = withDriver
+				if g.Static.ID != "" {
+					if withPCI := out + "  " + g.Static.ID; displayWidth(withPCI) <= labelW {
+						out = withPCI
+					}
+				}
+			}
+		}
+		return Truncate(out, labelW)
+	}
+	return Truncate(d.label, labelW)
+}
+
+// deviceValue pads and colours a list row value by semantics: load colours for
+// percentages, cyan for live transfer rates, muted gray when idle.
+func (m Model) deviceValue(d perfDevice, width int) string {
+	padded := PadLeft(d.value, width)
+	if d.kind == "net" || d.kind == "zfs" {
+		return m.pal.rateStyle(d.raw).Render(padded)
+	}
+	return m.pal.loadStyle(d.raw).Render(padded)
 }
 
 func (m Model) ringValues(key string) []float64 {
@@ -767,7 +799,7 @@ func (m Model) cpuDetail(width, height int) []string {
 	}
 	lines = append(lines,
 		m.pal.kv("caches", fmt.Sprintf("L1 %s  L2 %s  L3 %s", OptBytes(c.L1Bytes), OptBytes(c.L2Bytes), OptBytes(c.L3Bytes))),
-		m.pal.kv("spark", m.pal.spark(m.ringValues("cpu"), detailSparkWidth(width, 16), 100, "cpu")),
+		m.pal.kv("spark", m.pal.sparkLeft(m.ringValues("cpu"), detailSparkWidth(width, 16), 100, "cpu")),
 		m.pal.kv("virt", OptString(c.Virtualization)),
 	)
 	lines = m.appendTopProcs(lines, width, height, true, "top processes by CPU")
@@ -806,7 +838,7 @@ func (m Model) memDetail(width, height int) []string {
 	lines := []string{
 		m.pal.kv("used", fmt.Sprintf("%s / %s (%s %%)", FormatBytes(s.Used), FormatBytes(s.Total),
 			m.pal.pctText(pctOf(s.Used, s.Total)))),
-		m.pal.kv("spark", m.pal.spark(m.ringValues("mem"), detailSparkWidth(width, 16), 100, "mem")),
+		m.pal.kv("spark", m.pal.sparkLeft(m.ringValues("mem"), detailSparkWidth(width, 16), 100, "mem")),
 		m.pal.kv("available", FormatBytes(s.Available)),
 		m.pal.kv("free", FormatBytes(s.Free)),
 		m.pal.kv("modified", FormatBytes(s.Modified)),
@@ -834,11 +866,11 @@ func (m Model) diskDetail(width int, id string) []string {
 		}
 		return []string{
 			m.pal.kv("busy", m.pal.pctText(d.BusyPct)+" %"),
-			m.pal.kv("spark", m.pal.spark(m.ringValues("disk:"+id), detailSparkWidth(width, 16), 100, "disk")),
+			m.pal.kv("spark", m.pal.sparkLeft(m.ringValues("disk:"+id), detailSparkWidth(width, 16), 100, "disk")),
 			m.pal.kvStyle("read", FormatRate(d.ReadBps), m.pal.rateStyle(d.ReadBps)),
-			m.pal.kv("read graph", m.pal.spark(m.ringValues("disk:"+id+":read"), detailSparkWidth(width, 20), 0, "disk")),
+			m.pal.kv("read graph", m.pal.sparkLeft(m.ringValues("disk:"+id+":read"), detailSparkWidth(width, 20), 0, "disk")),
 			m.pal.kvStyle("write", FormatRate(d.WriteBps), m.pal.rateStyle(d.WriteBps)),
-			m.pal.kv("write graph", m.pal.spark(m.ringValues("disk:"+id+":write"), detailSparkWidth(width, 20), 0, "disk")),
+			m.pal.kv("write graph", m.pal.sparkLeft(m.ringValues("disk:"+id+":write"), detailSparkWidth(width, 20), 0, "disk")),
 			m.pal.kv("response", fmt.Sprintf("%.2f ms", d.ResponseMs)),
 			m.pal.kv("model", OptString(d.Model)),
 			m.pal.kv("kind", d.Kind),
@@ -858,9 +890,9 @@ func (m Model) netDetail(width int, name string) []string {
 		}
 		lines := []string{
 			m.pal.kvStyle("rx", FormatRate(n.RxBps), m.pal.rateStyle(n.RxBps)),
-			m.pal.kv("rx graph", m.pal.spark(m.ringValues("net:"+name+":rx"), detailSparkWidth(width, 20), 0, "net")),
+			m.pal.kv("rx graph", m.pal.sparkLeft(m.ringValues("net:"+name+":rx"), detailSparkWidth(width, 20), 0, "net")),
 			m.pal.kvStyle("tx", FormatRate(n.TxBps), m.pal.rateStyle(n.TxBps)),
-			m.pal.kv("tx graph", m.pal.spark(m.ringValues("net:"+name+":tx"), detailSparkWidth(width, 20), 0, "net")),
+			m.pal.kv("tx graph", m.pal.sparkLeft(m.ringValues("net:"+name+":tx"), detailSparkWidth(width, 20), 0, "net")),
 			m.pal.kv("kind", n.Kind),
 			m.pal.kv("link", optLinkSpeed(n.LinkSpeedBps)),
 			m.pal.kv("rx total", FormatBytes(n.RxTotal)),
@@ -890,11 +922,11 @@ func (m Model) zfsDetail(width, height int, name string) []string {
 		m.pal.kv("layout", p.Layout),
 		m.pal.kv("disks", fmt.Sprintf("%d", present)),
 		m.pal.kv("busy", m.pal.pctText(maxBusy)+" %"),
-		m.pal.kv("spark", m.pal.spark(m.ringValues("zfs:"+name), detailSparkWidth(width, 16), 0, "zfs")),
+		m.pal.kv("spark", m.pal.sparkLeft(m.ringValues("zfs:"+name), detailSparkWidth(width, 16), 0, "zfs")),
 		m.pal.kvStyle("read", FormatRate(readBps), m.pal.rateStyle(readBps)),
-		m.pal.kv("read graph", m.pal.spark(m.ringValues("zfs:"+name+":read"), detailSparkWidth(width, 20), 0, "zfs")),
+		m.pal.kv("read graph", m.pal.sparkLeft(m.ringValues("zfs:"+name+":read"), detailSparkWidth(width, 20), 0, "zfs")),
 		m.pal.kvStyle("write", FormatRate(writeBps), m.pal.rateStyle(writeBps)),
-		m.pal.kv("write graph", m.pal.spark(m.ringValues("zfs:"+name+":write"), detailSparkWidth(width, 20), 0, "zfs")),
+		m.pal.kv("write graph", m.pal.sparkLeft(m.ringValues("zfs:"+name+":write"), detailSparkWidth(width, 20), 0, "zfs")),
 		m.pal.kv("raw size", FormatBytes(capacity)),
 		m.pal.kv("members", strings.Join(p.Members, ", ")),
 	}
@@ -1116,12 +1148,12 @@ func (m Model) gpuDetail(width, height int, id string) []string {
 		}
 		if vals := m.ringValues("gpu:" + id); len(vals) > 0 {
 			left = append(left, kvCell{label: "util graph",
-				value: m.pal.spark(vals, graphW, 100, "gpu"), style: m.pal.value})
+				value: m.pal.sparkLeft(vals, graphW, 100, "gpu"), style: m.pal.value})
 		}
 		if hasVRAM {
 			if vals := m.ringValues("gpu:" + id + ":vram"); len(vals) > 0 {
 				left = append(left, kvCell{label: "vram graph",
-					value: m.pal.spark(vals, graphW, 100, "gpu"), style: m.pal.value})
+					value: m.pal.sparkLeft(vals, graphW, 100, "gpu"), style: m.pal.value})
 			}
 		}
 		if d.EncoderPct.OK || d.DecoderPct.OK {
@@ -1220,18 +1252,26 @@ type gpuProc struct {
 	mem uint64
 }
 
-// gpuProcList returns the processes of a GPU by usage, highest first.
+// gpuProcList returns the top five processes of a GPU by usage, highest first.
 func gpuProcList(g models.GPUSnapshot) []gpuProc {
+	return gpuProcListN(g, 5)
+}
+
+// gpuProcListN returns up to n processes of a GPU by usage, highest first.
+func gpuProcListN(g models.GPUSnapshot, n int) []gpuProc {
+	if n <= 0 {
+		return nil
+	}
 	list := make([]gpuProc, 0, len(g.Procs))
 	for pid, u := range g.Procs {
 		list = append(list, gpuProc{pid: pid, pct: u.GPUPct.Or(0), mem: u.MemoryBytes.Or(0)})
 	}
 	// Stable order: by percentage desc, then pid asc.
-	topK(list, 5, func(a, b gpuProc) bool {
+	topK(list, n, func(a, b gpuProc) bool {
 		return a.pct > b.pct || (a.pct == b.pct && a.pid < b.pid)
 	})
-	if len(list) > 5 {
-		list = list[:5]
+	if len(list) > n {
+		list = list[:n]
 	}
 	return list
 }

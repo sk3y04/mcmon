@@ -4,6 +4,7 @@ package tui
 
 import (
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -68,9 +69,10 @@ type Feeds struct {
 // the action and MUST re-verify it against the live process before signalling
 // (PID-reuse guard).
 type Actions struct {
-	Kill    func(pid uint32, signal string, startTicks uint64) error
-	Service func(svc models.Service, action string) error
-	Logs    func(svc models.Service) ([]string, error)
+	Kill         func(pid uint32, signal string, startTicks uint64) error
+	Service      func(svc models.Service, action string) error
+	Logs         func(svc models.Service) ([]string, error)
+	SaveOverview func(seq uint64, state OverviewState) error
 }
 
 // Options configures the root model.
@@ -79,6 +81,12 @@ type Options struct {
 	Actions  Actions
 	Hostname string
 	Interval time.Duration
+	// SetInterval updates the live telemetry polling cadence for collector
+	// runners. It must be non-blocking (pure in-memory synchronization).
+	SetInterval func(time.Duration)
+	// InitialOverview restores a previously saved Overview mode and layout
+	// configuration on startup.
+	InitialOverview *OverviewState
 	// ProcVisible is set to true while the Apps or Processes tab is on screen.
 	// The process table is the most expensive domain to sample, so main() uses
 	// this to slow it down when nobody is looking at it (Mission Center does the
@@ -194,10 +202,18 @@ type Model struct {
 	// viewport offset of the (scrollable) card frame. hideTopProcs hides the
 	// per-card top-process tails and allows collectors to skip process/fdinfo
 	// scanning when not needed for GPU utilisation.
-	overview     bool
-	ovFocus      int
-	ovScroll     int
-	hideTopProcs bool
+	overview       bool
+	ovFocus        int
+	ovScroll       int
+	hideTopProcs   bool
+	ovCfg          OverviewConfig
+	ovLastPreset   OverviewPreset
+	ovPrevTopProcs int
+	ovSaveSeq      uint64
+	ovCustomize    bool
+	ovEditMode     bool
+	ovCustSec      int
+	ovCustIdx      int
 }
 
 // renderCache holds derived view state behind a pointer so value-receiver
@@ -212,7 +228,8 @@ type renderCache struct {
 	ovFrameW      int
 	ovFrameH      int
 	ovFrameFocus  int
-	ovFrameNoProc bool
+	ovFrameEdit   bool
+	ovFrameLayout ovLayoutKey
 	ovFrameLines  []string
 	ovFrameBounds [][2]int
 	procRowsCache rowsCacheEntry
@@ -234,6 +251,7 @@ type viewCacheKey struct {
 	filtering     bool
 	filter        string
 	uptimeMin     uint64
+	interval      time.Duration
 	status        string
 	warn          string
 	hasConfirm    bool
@@ -247,7 +265,13 @@ type viewCacheKey struct {
 	overview      bool
 	ovFocus       int
 	ovScroll      int
-	hideTopProcs  bool
+	ovEditMode    bool
+	ovPresetBadge string
+	ovLayout      ovLayoutKey
+	ovCustomize   bool
+	ovCustSec     int
+	ovCustIdx     int
+	ovCustHash    uint64
 	selKey        string
 	sortCol       int
 	reverse       bool
@@ -269,22 +293,83 @@ type drawerState struct {
 // New builds the root model.
 func New(o Options) Model {
 	m := Model{
-		opts:  o,
-		pal:   newPalette(),
-		rings: map[string]*Ring{},
-		cache: &renderCache{},
-		apps:  tabState{expanded: map[string]bool{}},
-		procs: tabState{expanded: map[string]bool{}},
-		svc:   tabState{expanded: map[string]bool{}},
+		opts:           o,
+		pal:            newPalette(),
+		rings:          map[string]*Ring{},
+		cache:          &renderCache{},
+		apps:           tabState{expanded: map[string]bool{}},
+		procs:          tabState{expanded: map[string]bool{}},
+		svc:            tabState{expanded: map[string]bool{}},
+		ovCfg:          DefaultOverviewConfig(o.Interval),
+		ovPrevTopProcs: defaultOverviewTopProcs,
+	}
+	if o.InitialOverview != nil {
+		cfg := o.InitialOverview.Config
+		cfg.CardOrder = slices.Clone(cfg.CardOrder)
+		cfg.CardHidden = maps.Clone(cfg.CardHidden)
+		if cfg.Interval <= 0 {
+			cfg.Interval = m.baseInterval()
+		}
+		m.ovCfg = cfg
+		if cfg.Preset != PresetCustom {
+			m.ovLastPreset = cfg.Preset
+		}
+		if cfg.TopProcs <= 0 {
+			m.ovCfg.TopProcs = 0
+			m.hideTopProcs = true
+		} else {
+			m.ovPrevTopProcs = cfg.TopProcs
+		}
+		m.overview = o.InitialOverview.Active
 	}
 	m.syncVisibility()
 	return m
+}
+
+// OverviewState returns a snapshot of the active Overview mode and layout
+// configuration suitable for persistence.
+func (m Model) OverviewState() OverviewState {
+	cfg := m.ovCfg
+	cfg.CardOrder = slices.Clone(cfg.CardOrder)
+	cfg.CardHidden = maps.Clone(cfg.CardHidden)
+	cfg.TopProcs = m.overviewTopProcsLimit()
+	cfg.Interval = m.currentInterval()
+	return OverviewState{
+		Active: m.overview,
+		Config: cfg,
+	}
+}
+
+// OverviewDirty reports whether Overview mode or layout state changed during
+// this session.
+func (m Model) OverviewDirty() bool {
+	return m.ovSaveSeq > 0
+}
+
+func (m Model) withOverviewSave() (tea.Model, tea.Cmd) {
+	m.ovSaveSeq++
+	save := m.opts.Actions.SaveOverview
+	if save == nil {
+		return m, nil
+	}
+	seq := m.ovSaveSeq
+	state := m.OverviewState()
+	return m, func() tea.Msg {
+		if err := save(seq, state); err != nil {
+			return ActionMsg{Verb: "save", Name: "overview config", Err: err}
+		}
+		return nil
+	}
 }
 
 // setTab changes the active tab and publishes which derived data is on screen,
 // so main() can slow the expensive collectors down while nobody looks at them.
 func (m *Model) setTab(tab int) {
 	m.tab = tab
+	if tab != tabPerformance {
+		m.ovCustomize = false
+		m.ovEditMode = false
+	}
 	m.syncVisibility()
 }
 
@@ -300,7 +385,7 @@ func (m *Model) syncVisibility() {
 	if m.opts.GPUVisible != nil {
 		m.opts.GPUVisible.Store(m.tab != tabServices)
 	}
-	overviewNoProcs := m.tab == tabPerformance && m.overview && m.hideTopProcs
+	overviewNoProcs := m.tab == tabPerformance && m.overview && m.overviewTopProcsLimit() == 0
 	if m.opts.ProcNeeded != nil {
 		m.opts.ProcNeeded.Store(!m.paused && !overviewNoProcs)
 	}
@@ -441,13 +526,29 @@ func (m Model) activeStatus() string {
 	return m.status
 }
 
+// routineTUIWarning identifies expected unprivileged-host notices (short-lived
+// PIDs, root-only /proc/<pid>/io and /proc/<pid>/fd, RAPL energy_uj, and
+// optional CAP_PERFMON counters) that remain in --dump-json warnings without
+// hijacking the interactive keybinding footer.
+func routineTUIWarning(domain, msg string) bool {
+	switch domain {
+	case "process":
+		return strings.Contains(msg, "pids vanished between readdir and read") ||
+			strings.Contains(msg, "disk io unreadable (EACCES)")
+	case "cpu":
+		return strings.Contains(msg, "RAPL energy_uj unreadable")
+	case "gpu":
+		return strings.Contains(msg, "pids unreadable (EACCES) on fd/") ||
+			strings.Contains(msg, "needs CAP_PERFMON") ||
+			strings.Contains(msg, "without CAP_PERFMON")
+	}
+	return false
+}
+
 func (m *Model) addWarnings(domain string, w []string, at time.Time) {
 	prefix := domain + ": "
 	for _, s := range w {
-		// Short-lived processes exiting mid-scan are routine on any busy Linux
-		// host; keep the counter in --dump-json warnings without overwriting
-		// the interactive footer hint line every few seconds.
-		if domain == "process" && strings.Contains(s, "pids vanished between readdir and read") {
+		if routineTUIWarning(domain, s) {
 			continue
 		}
 		msg := s
@@ -560,6 +661,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.pushRings("gpu")
 			m.restoreDevSelection(prevDevKey)
 			m.restoreOverviewFocus(prevOvKey)
+			if m.ovCustomize {
+				m.clampCustomizeCursor()
+			}
 		}
 		return m, m.rearmGPU()
 	case ProcMsg:
@@ -789,6 +893,7 @@ func (m Model) currentViewKey() viewCacheKey {
 		filtering: m.filtering,
 		filter:    m.filter,
 		uptimeMin: m.uptime / 60,
+		interval:  m.currentInterval(),
 		status:    m.activeStatus(),
 		warn:      m.latestWarn(),
 	}
@@ -799,7 +904,7 @@ func (m Model) currentViewKey() viewCacheKey {
 	switch m.tab {
 	case tabPerformance:
 		k.tabDataGen = m.dataGen
-		if !m.overview || !m.hideTopProcs {
+		if !m.overview || m.overviewTopProcsLimit() > 0 {
 			k.procGen = m.procGen
 		}
 		k.devSel = m.devSel
@@ -809,7 +914,17 @@ func (m Model) currentViewKey() viewCacheKey {
 		k.overview = m.overview
 		k.ovFocus = m.ovFocus
 		k.ovScroll = m.ovScroll
-		k.hideTopProcs = m.hideTopProcs
+		if m.overview {
+			k.ovEditMode = m.ovEditMode
+			k.ovPresetBadge = m.overviewPresetBadge()
+			k.ovLayout = m.overviewLayoutKey(m.overviewCards())
+			k.ovCustomize = m.ovCustomize
+			if m.ovCustomize {
+				k.ovCustSec = m.ovCustSec
+				k.ovCustIdx = m.ovCustIdx
+				k.ovCustHash = m.customizeCardsHash()
+			}
+		}
 	case tabApps:
 		k.tabDataGen = m.procGen
 		k.selKey = m.apps.selKey
@@ -858,6 +973,8 @@ func (m Model) render() string {
 	body := m.renderBody()
 	if m.showHelp {
 		body = m.renderHelp()
+	} else if m.overviewOn() && m.ovCustomize {
+		body = m.renderCustomizeOverlay(body)
 	}
 	footer := m.renderFooter()
 
@@ -886,9 +1003,12 @@ func (m Model) renderHelp() string {
 		"",
 		m.pal.heading.Render("Performance"),
 		"  o                       toggle Overview cards / Detail list",
+		"  c / v                   Overview: customize overlay / cycle presets",
+		"  e                       Overview edit mode (esc/e exit, r reset)",
+		"    HJKL / x / p / [/]    edit: swap card, hide, top procs, columns",
 		"  t                       Overview: hide / show top processes",
 		"  enter                   open focused card in Detail, or toggle virtual NICs",
-		"  v / space               expand / collapse virtual & container NICs",
+		"  v / space               Detail: expand / collapse virtual & container NICs",
 		"  z                       expand / collapse ZFS pool member disks",
 		"  i                       hide / show idle disks and NICs",
 		"",
@@ -934,12 +1054,29 @@ func (m Model) renderHeader() string {
 		}
 	}
 	left := " " + strings.Join(tabs, "  ")
-	meta := fmt.Sprintf("%s · up %s · %s ", m.opts.Hostname, formatUptime(m.uptime), m.opts.Interval)
-	right := m.pal.dim.Render(meta)
+	meta := fmt.Sprintf("%s · up %s · %s ", m.opts.Hostname, formatUptime(m.uptime), m.currentInterval())
+	var badges []string
 	if m.paused {
-		right = m.pal.badge.Render("PAUSED") + m.pal.dim.Render(" · "+meta)
+		badges = append(badges, m.pal.badge.Render("PAUSED"))
+	}
+	if m.overviewOn() && m.ovEditMode {
+		badges = append(badges, m.pal.badge.Render("EDIT"))
+	}
+	if preset := m.overviewPresetBadge(); preset != "" {
+		badges = append(badges, m.pal.cyan.Render(preset))
+	}
+	right := m.pal.dim.Render(meta)
+	badgePrefix := strings.Join(badges, m.pal.dim.Render(" · "))
+	if badgePrefix != "" {
+		right = badgePrefix + m.pal.dim.Render(" · "+meta)
 	}
 	gap := m.width - lipgloss.Width(left) - lipgloss.Width(right)
+	if gap < 1 && badgePrefix != "" {
+		shortRight := badgePrefix + " "
+		if g := m.width - lipgloss.Width(left) - lipgloss.Width(shortRight); g >= 1 {
+			return fit(left+strings.Repeat(" ", g)+shortRight, m.width)
+		}
+	}
 	if gap < 1 {
 		return fit(left, m.width)
 	}

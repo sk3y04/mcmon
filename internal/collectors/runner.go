@@ -5,6 +5,7 @@ package collectors
 import (
 	"context"
 	"fmt"
+	"sync"
 	"time"
 )
 
@@ -31,10 +32,80 @@ type Update[T any] struct {
 // accumulated during the last Collect (EACCES, parse errors, ...).
 type Warner interface{ TakeWarnings() []string }
 
+// Cadence holds a live-updatable polling interval shared by collector runners.
+// Calling Set wakes every subscribed RunWithCadence loop immediately so shorter
+// intervals take effect without waiting for the previous tick to expire.
+type Cadence struct {
+	mu       sync.Mutex
+	interval time.Duration
+	changed  chan struct{}
+}
+
+// NewCadence creates a Cadence initialised to interval (defaulting to 1s if
+// interval is non-positive).
+func NewCadence(interval time.Duration) *Cadence {
+	if interval <= 0 {
+		interval = time.Second
+	}
+	return &Cadence{
+		interval: interval,
+		changed:  make(chan struct{}),
+	}
+}
+
+// Interval returns the active polling interval.
+func (c *Cadence) Interval() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.interval
+}
+
+// Set updates the polling interval and notifies all subscribed runners.
+// Non-positive durations are ignored.
+func (c *Cadence) Set(d time.Duration) {
+	if d <= 0 {
+		return
+	}
+	c.mu.Lock()
+	if c.interval == d {
+		c.mu.Unlock()
+		return
+	}
+	c.interval = d
+	close(c.changed)
+	c.changed = make(chan struct{})
+	c.mu.Unlock()
+}
+
+func (c *Cadence) snapshot() (interval time.Duration, changed <-chan struct{}) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.interval, c.changed
+}
+
 // Run ticks c every interval until ctx is cancelled and sends Updates on out
 // WITHOUT blocking: if the consumer is slow the previous undelivered update is
 // replaced (latest-wins). out MUST have capacity 1.
 func Run[T any](ctx context.Context, c Collector[T], interval time.Duration, out chan Update[T]) {
+	runLoop(ctx, c, interval, nil, out)
+}
+
+// RunWithCadence ticks c at cadence.Interval() until ctx is cancelled, resetting
+// its ticker immediately whenever cadence.Set updates the interval. A nil
+// cadence falls back to a 1s fixed interval.
+func RunWithCadence[T any](ctx context.Context, c Collector[T], cadence *Cadence, out chan Update[T]) {
+	if cadence == nil {
+		runLoop(ctx, c, time.Second, nil, out)
+		return
+	}
+	runLoop(ctx, c, cadence.Interval(), cadence, out)
+}
+
+func runLoop[T any](ctx context.Context, c Collector[T], interval time.Duration, cadence *Cadence, out chan Update[T]) {
+	var changed <-chan struct{}
+	if cadence != nil {
+		interval, changed = cadence.snapshot()
+	}
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	var seq uint64
@@ -69,6 +140,10 @@ func Run[T any](ctx context.Context, c Collector[T], interval time.Duration, out
 			return
 		case <-t.C:
 			emit()
+		case <-changed:
+			var next time.Duration
+			next, changed = cadence.snapshot()
+			t.Reset(next)
 		}
 	}
 }

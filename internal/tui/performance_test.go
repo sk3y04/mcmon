@@ -409,3 +409,57 @@ func TestNormalizedGPUHeadersAndNarrowTruncation(t *testing.T) {
 		}
 	}
 }
+
+// TestPerformanceDetailSparkLeftGPULabelsAndWideRates pins the polish fixes on
+// the Performance Detail view: left-aligned inspector sparklines, progressive
+// GPU labels without chopped model/PCI suffixes, and 12-char ANSI-styled rates.
+func TestPerformanceDetailSparkLeftGPULabelsAndWideRates(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	// Inspector sparkline starts immediately after the 14-cell label column
+	// even on a wide pane with only 5 samples.
+	m.rings["cpu"] = NewRing(120)
+	for range 5 {
+		m.rings["cpu"].Push(25)
+	}
+	cpuLines := m.cpuDetail(100, 40)
+	foundSpark := false
+	for _, l := range cpuLines {
+		if strings.HasPrefix(l, "spark") {
+			foundSpark = true
+			if !strings.HasPrefix(l, "spark         ▃▃▃▃▃") {
+				t.Fatalf("inspector sparkline not left-aligned: %q", l)
+			}
+		}
+	}
+	if !foundSpark {
+		t.Fatal("spark row missing from cpuDetail")
+	}
+
+	// Device list GPU labels keep full model name on landscape (120x40) without
+	// chopping "RTX 3090" or "xe" into ellipses.
+	out := m.render()
+	if !strings.Contains(out, "GPU 0  NVIDIA GeForce RTX 3090 ") {
+		t.Fatalf("landscape Devices truncated GPU 0 model name:\n%s", out)
+	}
+	if strings.Contains(out, "RTX 309…") || strings.Contains(out, "xe …") {
+		t.Fatalf("landscape Devices still truncates GPU label suffixes:\n%s", out)
+	}
+
+	// 12-char ANSI-styled rate (e.g. "1000.5 KiB/s") renders intact without
+	// corrupting ANSI escape codes into "1…".
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("TERM", "xterm-256color")
+	colored := newTestModel(t, 92, 45)
+	colored.pal = newPalette()
+	colored.zpools = []models.ZFSPool{{Name: "tank", Layout: "raidz2", State: "ONLINE", Members: []string{"nvme0n1"}}}
+	colored.disks[0].ReadBps = 1000.5 * 1024
+	colored.disks[0].WriteBps = 0
+	colored.dataGen++
+	rendered := colored.render()
+	if !strings.Contains(rendered, "1000.5 KiB/s") {
+		t.Fatalf("12-char colored ZFS rate truncated/corrupted:\n%s", rendered)
+	}
+	if got := PadLeft(colored.pal.cyan.Render("1000.5 KiB/s"), 8); !strings.Contains(got, "1000.5") {
+		t.Fatalf("ANSI-aware PadLeft corrupted escape sequence: %q", got)
+	}
+}

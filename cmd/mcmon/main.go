@@ -39,10 +39,10 @@ import (
 
 // version is injected at link time via -ldflags "-X main.version=...".
 // When empty, resolvedVersion falls back to Go module build info and then to
-// defaultVersion so `go install ...@v1.1.0` reports the tagged release version.
+// defaultVersion so `go install ...@v1.2.0` reports the tagged release version.
 var version = ""
 
-const defaultVersion = "1.1.0"
+const defaultVersion = "1.2.0"
 
 func resolvedVersion() string {
 	return resolveVersion(version, func() string {
@@ -104,15 +104,16 @@ func parseOnly(s string) (domainSet, error) {
 }
 
 type options struct {
-	dumpJSON bool
-	only     string
-	interval time.Duration
-	procRoot string
-	sysRoot  string
-	cpuScale string
-	gpuEvery int
-	gpuIdle  int
-	showVer  bool
+	dumpJSON         bool
+	only             string
+	interval         time.Duration
+	intervalExplicit bool
+	procRoot         string
+	sysRoot          string
+	cpuScale         string
+	gpuEvery         int
+	gpuIdle          int
+	showVer          bool
 }
 
 func main() {
@@ -133,6 +134,11 @@ func main() {
 		_, _ = fmt.Fprint(w, "\nEnvironment:\n  MCMON_COLOR=theme|ansi|16  use terminal ANSI 0-15 accent colours\n  NO_COLOR=1                 disable colour and styling (plain text)\n")
 	}
 	flag.Parse()
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "interval" {
+			o.intervalExplicit = true
+		}
+	})
 
 	if o.showVer {
 		fmt.Println("mcmon", resolvedVersion())
@@ -466,32 +472,27 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) erro
 		apps: domains.has("apps"), active: procVisible,
 		needed: procNeeded, appsActive: appsVisible}
 
-	group := &feedGroup{}
-	start := group.start
-	if f.CPU != nil {
-		start(func() { collectors.Run[models.CPUSnapshot](ctx, src.cpu, o.interval, f.CPU) })
+	var (
+		ovStore     *tui.OverviewStore
+		initialOv   *tui.OverviewState
+		pollCadence = o.interval
+	)
+	if cfgPath, err := tui.OverviewConfigPath(); err == nil {
+		ovStore = tui.NewOverviewStore(cfgPath)
+		loaded, ok, loadErr := tui.LoadOverviewState(cfgPath, o.interval)
+		if loadErr != nil {
+			fmt.Fprintf(os.Stderr, "mcmon: ignoring unreadable overview config %s: %v\n", cfgPath, loadErr)
+		} else if ok {
+			if o.intervalExplicit {
+				loaded.Config.Interval = o.interval
+			} else if loaded.Config.Interval > 0 {
+				pollCadence = loaded.Config.Interval
+			}
+			initialOv = &loaded
+		}
 	}
-	if f.Mem != nil {
-		start(func() { collectors.Run[models.MemorySnapshot](ctx, src.memory, o.interval, f.Mem) })
-	}
-	if f.Disk != nil {
-		start(func() { collectors.Run[[]models.DiskSnapshot](ctx, src.disk, o.interval, f.Disk) })
-	}
-	if f.ZFS != nil {
-		start(func() { collectors.Run[[]models.ZFSPool](ctx, src.zfs, 10*time.Second, f.ZFS) })
-	}
-	if f.Net != nil {
-		start(func() { collectors.Run[[]models.NetSnapshot](ctx, src.network, o.interval, f.Net) })
-	}
-	if f.GPU != nil {
-		start(func() { collectors.Run[[]models.GPUSnapshot](ctx, store, o.interval, f.GPU) })
-	}
-	if f.Proc != nil {
-		start(func() { collectors.Run[models.ProcessTable](ctx, table, o.interval, f.Proc) })
-	}
-	if f.Svc != nil {
-		start(func() { runServices(ctx, src.svc, table, f.Svc) })
-	}
+
+	cadence := collectors.NewCadence(pollCadence)
 
 	actions := tui.Actions{
 		Kill: func(pid uint32, sig string, startTicks uint64) error {
@@ -508,12 +509,53 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) erro
 			return src.svc.Logs(ctx, svc, 5)
 		},
 	}
+	if ovStore != nil {
+		actions.SaveOverview = ovStore.Save
+	}
 
+	// Build the model before launching collectors so ProcNeeded/GPUProcsNeeded
+	// reflect any restored Overview state (such as TopProcs=0) on tick 0.
 	model := tui.New(tui.Options{Feeds: f, Actions: actions,
 		Hostname: readTrim(filepath.Join(o.procRoot, "sys", "kernel", "hostname")), Interval: o.interval,
+		SetInterval: cadence.Set, InitialOverview: initialOv,
 		ProcVisible: procVisible, GPUVisible: gpuVisible,
 		ProcNeeded: procNeeded, AppsVisible: appsVisible, GPUProcsNeeded: gpuProcsNeeded})
-	_, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
+
+	group := &feedGroup{}
+	start := group.start
+	if f.CPU != nil {
+		start(func() { collectors.RunWithCadence[models.CPUSnapshot](ctx, src.cpu, cadence, f.CPU) })
+	}
+	if f.Mem != nil {
+		start(func() { collectors.RunWithCadence[models.MemorySnapshot](ctx, src.memory, cadence, f.Mem) })
+	}
+	if f.Disk != nil {
+		start(func() { collectors.RunWithCadence[[]models.DiskSnapshot](ctx, src.disk, cadence, f.Disk) })
+	}
+	if f.ZFS != nil {
+		start(func() { collectors.Run[[]models.ZFSPool](ctx, src.zfs, 10*time.Second, f.ZFS) })
+	}
+	if f.Net != nil {
+		start(func() { collectors.RunWithCadence[[]models.NetSnapshot](ctx, src.network, cadence, f.Net) })
+	}
+	if f.GPU != nil {
+		start(func() { collectors.RunWithCadence[[]models.GPUSnapshot](ctx, store, cadence, f.GPU) })
+	}
+	if f.Proc != nil {
+		start(func() { collectors.RunWithCadence[models.ProcessTable](ctx, table, cadence, f.Proc) })
+	}
+	if f.Svc != nil {
+		start(func() { runServices(ctx, src.svc, table, f.Svc) })
+	}
+
+	finalModel, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
+	if ovStore != nil {
+		if fm, ok := finalModel.(tui.Model); ok && fm.OverviewDirty() {
+			if err := ovStore.Flush(fm.OverviewState()); err != nil {
+				fmt.Fprintf(os.Stderr, "mcmon: failed to save overview config: %v\n", err)
+			}
+		}
+	}
 
 	// Stop the collectors and WAIT for them before tearing down the device
 	// handles: closing NVML under a running sample is undefined behaviour.

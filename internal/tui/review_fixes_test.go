@@ -138,10 +138,20 @@ func TestWarningFooterShownAndExpired(t *testing.T) {
 	if got := m.latestWarn(); got != "process: already prefixed" {
 		t.Fatalf("latestWarn doubled domain prefix: %q", got)
 	}
-	m.warns = nil
-	m.addWarnings("process", []string{"process: 2 pids vanished between readdir and read"}, time.Now())
-	if got := m.latestWarn(); got != "" {
-		t.Fatalf("routine vanished-PID notice should not hijack footer: %q", got)
+	for _, routine := range []struct {
+		domain, msg string
+	}{
+		{"process", "process: 2 pids vanished between readdir and read"},
+		{"process", "process: disk io unreadable (EACCES) for 465 pids; their disk_bps is 0"},
+		{"cpu", "cpu: RAPL energy_uj unreadable (needs root/CAP_SYS_ADMIN); power_w is null"},
+		{"gpu", "drmfd: 400 pids unreadable (EACCES) on fd/"},
+		{"gpu", "0000:43:00.0: xe PMU busy counter needs CAP_PERFMON (perf_event_open: permission denied); utilisation falls back to the per-process sum"},
+	} {
+		m.warns = nil
+		m.addWarnings(routine.domain, []string{routine.msg}, time.Now())
+		if got := m.latestWarn(); got != "" {
+			t.Fatalf("routine %s notice should not hijack footer: %q", routine.domain, got)
+		}
 	}
 	m.warns = nil
 	m.addWarnings("gpu", []string{"stale issue"}, time.Now().Add(-warnTTL-time.Second))

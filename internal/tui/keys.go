@@ -53,6 +53,14 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.overviewOn() && m.ovCustomize {
+		return m.handleCustomizeKey(key)
+	}
+
+	if m.overviewOn() && m.ovEditMode {
+		return m.handleOverviewEditKey(key)
+	}
+
 	switch key {
 	case "q", "ctrl+c":
 		return m, tea.Quit
@@ -133,11 +141,24 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 		}
 	case "t":
 		if m.overviewOn() {
-			m.hideTopProcs = !m.hideTopProcs
+			if m.overviewTopProcsLimit() > 0 {
+				m.ovPrevTopProcs = m.overviewTopProcsLimit()
+				m.ovCfg.TopProcs = 0
+				m.hideTopProcs = true
+			} else {
+				restore := m.ovPrevTopProcs
+				if restore <= 0 {
+					restore = defaultOverviewTopProcs
+				}
+				m.ovCfg.TopProcs = restore
+				m.hideTopProcs = false
+			}
+			m.ovCfg.Preset = PresetCustom
 			m.dataGen++
 			m.syncVisibility()
 			m.clampOverviewFocus()
 			m.revealOverviewFocus()
+			return m.withOverviewSave()
 		} else if m.tab == tabProcesses {
 			m.procs.flat = !m.procs.flat
 		}
@@ -160,9 +181,24 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 	case "o":
 		if m.tab == tabPerformance {
 			m = m.toggleOverview()
+			return m.withOverviewSave()
 		}
-	case "v", "space":
-		if m.tab == tabPerformance {
+	case "c":
+		if m.overviewOn() {
+			m.ovCustomize = true
+			m.ovCustSec = ovSecCards
+			m.ovCustIdx = 0
+			m.clampCustomizeCursor()
+		}
+	case "v":
+		if m.overviewOn() {
+			m.cycleOverviewPreset()
+			return m.withOverviewSave()
+		} else if m.tab == tabPerformance {
+			m = m.toggleVirtual()
+		}
+	case "space":
+		if m.tab == tabPerformance && !m.overview {
 			m = m.toggleVirtual()
 		}
 	case "i":
@@ -177,7 +213,13 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 		return m.handleEnter()
 	case "x", "X":
 		return m.handleSignal(key)
-	case "u", "d", "r", "e", "D":
+	case "e":
+		if m.overviewOn() {
+			m.ovEditMode = true
+		} else if m.tab == tabServices {
+			return m.handleServiceAction(key)
+		}
+	case "u", "d", "r", "D":
 		if m.tab == tabServices {
 			return m.handleServiceAction(key)
 		}
@@ -463,10 +505,16 @@ func (m Model) helpLine() string {
 	if m.showHelp {
 		return "? / esc close help · q quit"
 	}
+	if m.overviewOn() && m.ovCustomize {
+		return "tab/h/l section · j/k item · space/enter change · K/J move · r reset · esc/c/q close"
+	}
+	if m.overviewOn() && m.ovEditMode {
+		return "EDIT · hjkl focus · HJKL move · x hide · p procs · [/] cols · c overlay · r reset · esc/e done"
+	}
 	switch m.tab {
 	case tabPerformance:
 		if m.overview {
-			line := "1-4 tabs · h/j/k/l card · enter details · o details · wheel scroll · p pause · ? help · q quit"
+			line := "1-4 tabs · h/j/k/l · e edit · v preset · c customize · o details · ? help · q quit"
 			if info := m.overviewScrollInfo(); info != "" {
 				return info + " · " + line
 			}

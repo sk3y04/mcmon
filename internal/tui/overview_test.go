@@ -703,38 +703,44 @@ func cardBlock(t *testing.T, frame, title string) []string {
 	return out
 }
 
-// TestOverviewMemoryShowsAtLeastSixProcesses pins the memory card's tail: six
-// memory consumers before the meminfo breakdown gets its rows.
+// TestOverviewMemoryShowsAtLeastSixProcesses pins the memory card's tail
+// priority: memory consumers reserve space before the meminfo breakdown (5
+// under the default Full preset, and at least 6 when TopProcs is set to 8).
 func TestOverviewMemoryShowsAtLeastSixProcesses(t *testing.T) {
-	// Screens with room for the tail: the card must list at least six memory
-	// consumers. Smaller screens scale the tail down with the card (checked
-	// below) instead of overflowing the viewport.
-	for _, size := range [][2]int{{92, 66}, {90, 75}, {96, 80}} {
-		m := tallOverview(t, size[0], size[1])
-		block := cardBlock(t, m.render(), "Memory")
+	countMemProcs := func(lines []string) int {
 		rows := 0
-		for _, l := range block {
+		for _, l := range lines {
 			if strings.Contains(l, "worker-") || strings.Contains(l, "gnome-shell") {
 				rows++
 			}
 		}
-		if rows < 6 {
-			t.Fatalf("%dx%d: memory card lists %d processes, want at least 6:\n%s",
+		return rows
+	}
+
+	// Default Full preset caps TopProcs at 5; memory still protects all 5 rows
+	// ahead of the meminfo breakdown.
+	for _, size := range [][2]int{{92, 66}, {90, 75}, {96, 80}} {
+		m := tallOverview(t, size[0], size[1])
+		block := cardBlock(t, m.render(), "Memory")
+		if rows := countMemProcs(block); rows < 5 {
+			t.Fatalf("%dx%d (Full): memory card lists %d processes, want 5:\n%s",
 				size[0], size[1], rows, strings.Join(block, "\n"))
 		}
 
-		// A tight budget still protects the tail: head + heading + six rows.
+		// With TopProcs=8, screens with room must list at least six memory
+		// consumers, including under a tight 12-line card budget.
+		m.ovCfg.TopProcs = 8
+		m.syncTopProcsState()
+		block = cardBlock(t, m.render(), "Memory")
+		if rows := countMemProcs(block); rows < 6 {
+			t.Fatalf("%dx%d (TopProcs=8): memory card lists %d processes, want at least 6:\n%s",
+				size[0], size[1], rows, strings.Join(block, "\n"))
+		}
 		content := m.overviewMem(88, 12)
 		if len(content) > 12 {
 			t.Fatalf("%dx%d: memory card rendered %d lines for a 12-line budget", size[0], size[1], len(content))
 		}
-		rows = 0
-		for _, l := range content {
-			if strings.Contains(l, "worker-") || strings.Contains(l, "gnome-shell") {
-				rows++
-			}
-		}
-		if rows < 6 {
+		if rows := countMemProcs(content); rows < 6 {
 			t.Fatalf("%dx%d: budget 12 gave %d memory processes, want at least 6:\n%s",
 				size[0], size[1], rows, strings.Join(content, "\n"))
 		}

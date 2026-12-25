@@ -264,6 +264,16 @@ func (p palette) spark(vals []float64, width int, ceilVal float64, kind string) 
 	return style.Render(Spark(vals, width, ceilVal))
 }
 
+// sparkLeft renders a category-tinted sparkline left-aligned against its label
+// so inspector graphs start immediately after the label column instead of
+// leaving a wide blank gap on startup.
+func (p palette) sparkLeft(vals []float64, width int, ceilVal float64, kind string) string {
+	if width <= 0 || len(vals) == 0 {
+		return ""
+	}
+	return p.spark(vals, min(len(vals), width), ceilVal, kind)
+}
+
 // kv renders a grey label and a default-foreground value.
 func (p palette) kv(k, v string) string {
 	return p.label.Render(PadRight(k, 14)) + v
