@@ -1,4 +1,4 @@
-.TH MCMON 1 "December 2026" "mcmon 1.1.0" "User Commands"
+.TH MCMON 1 "December 2026" "mcmon 1.2.0" "User Commands"
 .SH NAME
 mcmon \- Linux terminal system monitor and JSON telemetry CLI
 .SH SYNOPSIS
@@ -62,6 +62,18 @@ Switch devices on the Performance tab or move between cards on Overview.
 .B o
 Toggle between the Performance Detail view and the Overview dashboard.
 .TP
+.B c
+On Overview: open the live-preview Customize overlay (\fBCards\fR, \fBMetrics\fR,
+and \fBLayout\fR sections, including card visibility/reordering, section toggles,
+column overrides, presets, and live polling interval switching; \fBr\fR resets to
+defaults).
+.TP
+.B e
+On Overview: toggle in-place grid edit mode (\fBH/J/K/L\fR swap cards, \fBx\fR
+hide focused card, \fBp\fR cycle top-process rows, \fB[\fR/\fB]\fR cycle columns,
+\fBc\fR open Customize overlay, \fBr\fR reset, \fBesc\fR/\fBe\fR exit). On
+Services: enable the selected unit.
+.TP
 .B enter
 Expand/collapse an app, toggle a service's recent journal log drawer, or open
 the selected Overview card's Detail view.
@@ -78,7 +90,9 @@ On Overview: \fBt\fR hides or shows per-card top processes. On Processes: toggle
 tree/flat view and merged application stats.
 .TP
 .BR v " / " space
-Toggle the virtual/container summary row.
+On Overview: \fBv\fR cycles built-in layout presets (\fBFull\fR, \fBClean\fR,
+\fBCompact\fR, \fBVertical\fR) while preserving hidden cards and card order. On
+Performance Detail: toggle the virtual/container network summary row.
 .TP
 .BR z " / " i
 Toggle ZFS pool rows / hide idle devices.
@@ -121,6 +135,11 @@ Without \fBCAP_PERFMON\fR, \fBmcmon\fR degrades cleanly to per-process DRM
 fdinfo sums and records \fBattribution_limited: true\fR in \fB\-\-dump\-json\fR
 when unreadable clients exist.
 .SH FILES
+.TP
+.I $XDG_CONFIG_HOME/mcmon/overview.json
+Persisted Overview layout customizations and active Overview mode (falls back to
+.IR ~/.config/mcmon/overview.json ).
+Only read and written in interactive TUI mode; \fB\-\-dump\-json\fR ignores it.
 .TP
 .I /proc
 Process, CPU, memory, network, and DRM fdinfo statistics.

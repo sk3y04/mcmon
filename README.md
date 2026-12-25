@@ -22,7 +22,7 @@
 
 ## Highlights
 
-- **All-in-one Linux TUI** — four focused views (`Performance`, `Apps`, `Processes`, `Services`) built with Bubble Tea v2, plus a responsive Overview card dashboard (`o`), pause mode (`p`), live filtering (`/`), and a `?` keybindings overlay.
+- **All-in-one Linux TUI** — four focused views (`Performance`, `Apps`, `Processes`, `Services`) built with Bubble Tea v2, plus a customizable Overview card dashboard (`o`) with a live-preview Customize overlay (`c`), one-key layout presets (`v`), in-place grid editing (`e`), live refresh-rate switching, pause mode (`p`), live filtering (`/`), and a `?` keybindings overlay.
 - **Mixed-vendor GPU telemetry** — monitors AMD (`amdgpu` sysfs/hwmon), Intel (`i915` and `xe` with hwmon + PMU), and NVIDIA (opt-in NVML) side-by-side, with per-process GPU compute, video, and VRAM attribution via DRM `fdinfo`.
 - **Desktop Apps tab** — groups processes into real running applications using XDG `.desktop` entries (`~/.local/share`, system, Flatpak, Snap), systemd `app.slice` scopes, wrapper script targets, AppImages, and versioned/Electron/Java interpreters.
 - **Storage & ZFS** — per-block-device busy %, I/O rates, latency, and mount points, automatically collapsing ZFS pool members (`zpool status -P`) into expandable pool rows.
@@ -51,7 +51,7 @@ curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.s
 Install a specific version or custom directory:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.sh | sh -s -- --version v1.1.0 --dir "$HOME/.local/bin"
+curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.sh | sh -s -- --version v1.2.0 --dir "$HOME/.local/bin"
 ```
 
 ### Prebuilt archives
@@ -59,15 +59,15 @@ curl -fsSL https://raw.githubusercontent.com/sk3y04/mcmon/main/scripts/install.s
 Download `mcmon-<version>-linux-amd64.tar.gz` or `mcmon-<version>-linux-arm64.tar.gz` (plus `SHA256SUMS`) from the [GitHub Releases](https://github.com/sk3y04/mcmon/releases/latest) page:
 
 ```sh
-tar -xzf mcmon-v1.1.0-linux-amd64.tar.gz
-sudo install -Dm755 mcmon-v1.1.0-linux-amd64/mcmon /usr/local/bin/mcmon
-sudo install -Dm644 mcmon-v1.1.0-linux-amd64/mcmon.1 /usr/local/share/man/man1/mcmon.1
+tar -xzf mcmon-v1.2.0-linux-amd64.tar.gz
+sudo install -Dm755 mcmon-v1.2.0-linux-amd64/mcmon /usr/local/bin/mcmon
+sudo install -Dm644 mcmon-v1.2.0-linux-amd64/mcmon.1 /usr/local/share/man/man1/mcmon.1
 ```
 
 ### With Go
 
 ```sh
-go install github.com/sk3y04/mcmon/cmd/mcmon@v1.1.0
+go install github.com/sk3y04/mcmon/cmd/mcmon@v1.2.0
 ```
 
 ### Build from source
@@ -131,11 +131,13 @@ man mcmon                      # installed man page
 | `h` / `l`, `left` / `right` | Previous/next device (Performance) or card column (Overview) |
 | `g` / `G`, `pgup` / `pgdn` | Jump to first/last row, or page |
 | `o` | Toggle Performance Detail ↔ Overview dashboard |
+| `c` | Overview: open live-preview Customize overlay (`Cards`, `Metrics`, `Layout`, `r` reset) |
+| `v` | Overview: cycle layout presets (`Full`, `Clean`, `Compact`, `Vertical`); Detail: toggle virtual/container NICs (`space` too) |
+| `e` | Overview: toggle in-place edit mode (`H/J/K/L` swap cards, `x` hide, `p` top procs, `[`/`]` columns, `r` reset) |
 | `enter` | Expand/collapse app, toggle service logs, or open card Detail |
 | `/` | Filter by name (or PID on Processes); `esc` clears, `ctrl+u` / `ctrl+w` edits |
 | `s` / `S` | Cycle sort column / reverse sort direction |
 | `t` / `m` | Overview: hide/show top processes (`t`); Processes: toggle tree/flat view, own/merged subtree stats |
-| `v` or `space` | Toggle virtual/container network summary row |
 | `z` / `i` | Toggle ZFS member disks / hide idle devices |
 | `x` / `X` | Send `SIGTERM` / `SIGKILL` to selected process or app (confirmation + PID-reuse guard) |
 | `u` `d` `r` `e` `D` | Services: start, stop, restart, enable, disable unit (confirmation) |
@@ -244,7 +246,7 @@ The test suite is fixture-driven (`internal/testdata` and `internal/tui/testdata
 
 ## Hardware coverage
 
-`v1.1.0` is developed and verified on a Linux workstation with an AMD Threadripper PRO 5955WX, ZFS, two Intel Arc Pro B60s (`xe`), and an NVIDIA RTX 3090 (NVML). AMD GPUs, earlier Intel `i915` generations, and OpenRC are covered by unit tests and fixtures rather than live hardware. When a kernel interface is unavailable or changes, `mcmon` degrades the affected field to `null` with a warning rather than guessing.
+`v1.2.0` is developed and verified on a Linux workstation with an AMD Threadripper PRO 5955WX, ZFS, two Intel Arc Pro B60s (`xe`), and an NVIDIA RTX 3090 (NVML). Overview layout customizations and active Overview mode are saved automatically to `$XDG_CONFIG_HOME/mcmon/overview.json` (fallback `~/.config/mcmon/overview.json`) and can be reset anytime with `r` in Customize or Edit mode. AMD GPUs, earlier Intel `i915` generations, and OpenRC are covered by unit tests and fixtures rather than live hardware. When a kernel interface is unavailable or changes, `mcmon` degrades the affected field to `null` with a warning rather than guessing.
 
 ## License
 

@@ -5,6 +5,33 @@ All notable changes to `mcmon` are documented in this file.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-25
+
+### Added
+
+- **Runtime Overview customization (`c` Customize overlay)**:
+  - Added a live-preview bordered modal overlay on Performance Overview organized into `Cards`, `Metrics`, and `Layout` sections (`Tab`/`Shift+Tab` or `h`/`l` between sections, `j`/`k`/arrows between items, `space`/`enter` to toggle or cycle, `r` to reset, `esc`/`c`/`q` to close).
+  - Explicit per-card visibility and reordering (`K`/`J` or `Shift+Up`/`Shift+Down`) keyed by stable card IDs (`cpu`, `mem`, `gpu:<pci>`) with normalized GPU names shown next to each GPU index.
+  - Dynamic grid column overrides (`Auto`, `1`, `2`, `3`) with clean reflow across any visible card count and a centered fallback message (`No overview cards visible — press c to customize`) when all cards are hidden.
+  - Live telemetry polling cadence switching (`500ms`, `1s`, `2s`, `5s`) backed by `collectors.Cadence` / `RunWithCadence`, resetting collector tickers immediately without restarting `mcmon`.
+  - Granular section toggles: sparklines (`spark`, `vram hist`), `top processes` row count (`0`/`3`/`5`/`8`, skipping process scanning and Overview ranking when `0`), static CPU metadata (`caches`, `tuning`, `system`), CPU `per-core` modes (`Full`, `Compact`, `Off`), CPU `kernel %`, Memory page states (`modified`, `standby`, `dirty`), Memory `swap`/`zram`, GPU `sensors`, and GPU extra rows (`enc/dec`, `mem clock`, `gtt`).
+- **Built-in Overview presets (`v`) & In-Place Edit Mode (`e`)**:
+  - Added 4 presets (`Full`, `Clean`, `Compact`, `Vertical`) selectable via `v` on Overview or `Layout -> Layout preset` in the `c` overlay, preserving explicitly hidden cards, custom card order, and refresh interval while tracking `Custom` state in the Overview header when manually modified.
+  - Added in-place Overview edit mode (`e`) with a distinct accent border, `[EDIT]` header/title cues, dedicated footer hints, grid-aware `H/J/K/L` card swaps, `x` hide, `p` top-process cycling, `[`/`]` column cycling, `c` overlay jump, `r` reset, and automatic exit on tab switches (`1`–`4`/`tab`/`shift+tab`).
+- **Persistent Overview config (`~/.config/mcmon/overview.json`)**:
+  - Persisted Overview layout customizations and active Overview mode across `mcmon` restarts and reboots in `$XDG_CONFIG_HOME/mcmon/overview.json` (fallback `~/.config/mcmon/overview.json`) using non-blocking atomic sequence-ordered writes; explicit `--interval` flags override the saved interval for that run, `r` resets saved state to defaults, and `--dump-json` never reads or writes it.
+
+### Changed
+
+- **Performance Detail polish**:
+  - Left-aligned Detail inspector sparklines (`palette.sparkLeft`) so graphs start flush beside their labels on wide monitors instead of leaving a large blank gap while history warms up.
+  - Formatted `Devices` GPU rows progressively (`GPU N  <name>`, appending driver and PCI address only when each fits) to eliminate chopped `RTX 309…`, `xe …`, and partial PCI suffixes while keeping `/` filter search on driver and PCI intact.
+  - Suppressed routine unprivileged Linux permission notices (`cpu: RAPL energy_uj unreadable`, `process: disk io unreadable (EACCES)`, `drmfd` EACCES, and optional Intel `CAP_PERFMON` notices) from hijacking the interactive TUI footer while keeping every warning intact in `--dump-json`.
+
+### Fixed
+
+- Fixed 12-character colored transfer rates (such as `1000.5 KiB/s` on ZFS pools) truncating into `1…` in the `Devices` list by widening the value column from `11` to `12` cells, padding values before applying styles, and making `PadLeft`/`PadRight` ANSI-aware via `ansi.Truncate`.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added
@@ -82,6 +109,7 @@ Initial public pre-release.
 - Stable `--dump-json` output (`schema_version: 1`) preserving the absent (`null`) vs zero (`0`) contract.
 - Fixture-driven test suite, golden-frame TUI tests, and CI/release workflows.
 
+[1.2.0]: https://github.com/sk3y04/mcmon/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/sk3y04/mcmon/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/sk3y04/mcmon/compare/v0.1.0...v1.0.0
 [0.1.0]: https://github.com/sk3y04/mcmon/releases/tag/v0.1.0
