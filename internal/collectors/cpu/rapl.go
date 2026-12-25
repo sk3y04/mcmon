@@ -9,38 +9,48 @@ import (
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
-// raplEntry is one powercap package counter.
-type raplEntry struct {
-	energy uint64
-	max    uint64
-	ok     bool
+// raplDomain caches the static path and wrap ceiling of one powercap package
+// domain discovered at startup.
+type raplDomain struct {
+	energyPath string
+	max        uint64
 }
 
 // raplState keeps the previous energy reading so power can be derived.
 // energy_uj is unreadable for unprivileged users on many kernels; that must
 // never abort the snapshot.
 type raplState struct {
-	at      time.Time
-	entries map[string]raplEntry
-	primed  bool
+	discovered bool
+	hasPackage bool
+	unreadable bool
+	domains    []raplDomain
+	at         time.Time
+	prev       []uint64
+	prevOK     []bool
+	primed     bool
 }
 
-func readRapl(sysRoot string) map[string]raplEntry {
-	out := map[string]raplEntry{}
+func (r *raplState) discover(sysRoot string) {
+	r.discovered = true
 	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class", "powercap", "*"))
 	for _, d := range dirs {
 		name := readString(filepath.Join(d, "name"))
-		if !name.OK || len(name.V) < 7 || name.V[:7] != "package" {
+		if !name.OK || !strings.HasPrefix(name.V, "package") {
 			continue
 		}
-		e, ok := fsutil.ReadUint(filepath.Join(d, "energy_uj"))
-		if !ok {
+		r.hasPackage = true
+		energyPath := filepath.Join(d, "energy_uj")
+		if _, ok := fsutil.ReadUint(energyPath); !ok {
 			continue
 		}
 		m, _ := fsutil.ReadUint(filepath.Join(d, "max_energy_range_uj"))
-		out[d] = raplEntry{energy: e, max: m, ok: true}
+		r.domains = append(r.domains, raplDomain{energyPath: energyPath, max: m})
 	}
-	return out
+	if r.hasPackage && len(r.domains) == 0 {
+		r.unreadable = true
+	}
+	r.prev = make([]uint64, len(r.domains))
+	r.prevOK = make([]bool, len(r.domains))
 }
 
 // hasPackagePowercap reports whether any powercap entry advertises itself as a
@@ -59,33 +69,43 @@ func hasPackagePowercap(sysRoot string) bool {
 // power returns the package power draw in watts. It returns None on the first
 // sample, on a zero/negative interval and whenever no counter is readable.
 func (r *raplState) power(sysRoot string, now time.Time) models.Opt[float64] {
-	cur := readRapl(sysRoot)
-	prev, prevAt, primed := r.entries, r.at, r.primed
-	r.entries, r.at, r.primed = cur, now, true
-	if !primed || len(cur) == 0 || len(prev) == 0 {
+	if !r.discovered {
+		r.discover(sysRoot)
+	}
+	if r.unreadable || len(r.domains) == 0 {
 		return models.None[float64]()
 	}
-	elapsed := now.Sub(prevAt).Seconds()
-	if elapsed <= 0 {
-		return models.None[float64]()
+
+	elapsed := 0.0
+	if r.primed {
+		elapsed = now.Sub(r.at).Seconds()
 	}
 	var delta uint64
 	var found bool
-	for k, c := range cur {
-		p, ok := prev[k]
-		if !ok || !p.ok {
+	var anyOK bool
+	for i, d := range r.domains {
+		cur, ok := fsutil.ReadUint(d.energyPath)
+		prevVal, prevOK := r.prev[i], r.prevOK[i]
+		r.prev[i], r.prevOK[i] = cur, ok
+		if !ok {
+			continue
+		}
+		anyOK = true
+		if !r.primed || !prevOK || elapsed <= 0 {
 			continue
 		}
 		switch {
-		case c.energy >= p.energy:
-			delta += c.energy - p.energy
-		case p.max > 0 && c.energy <= p.max:
-			delta += (p.max - p.energy) + c.energy
+		case cur >= prevVal:
+			delta += cur - prevVal
+		case d.max > 0 && cur <= d.max:
+			delta += (d.max - prevVal) + cur
 		default:
 			continue // counter reset without a usable range: drop this entry
 		}
 		found = true
 	}
+	r.at = now
+	r.primed = anyOK
 	if !found {
 		return models.None[float64]()
 	}

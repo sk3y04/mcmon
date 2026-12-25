@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"maps"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -26,16 +25,23 @@ type FdinfoSweeper interface {
 
 // Registry runs every present vendor in parallel and merges the result.
 type Registry struct {
-	collectors []Collector
-	sweeper    FdinfoSweeper // may be nil: no DRM attribution
-	tracker    *drmfd.Tracker
-	statics    map[string]models.GPUStatic
-	owner      map[string]Collector // device ID -> collector
-	active     []Collector          // collectors whose Discover succeeded
+	collectors  []Collector
+	sweeper     FdinfoSweeper // may be nil: no DRM attribution
+	tracker     *drmfd.Tracker
+	statics     map[string]models.GPUStatic
+	owner       map[string]Collector // device ID -> collector
+	active      []Collector          // collectors whose Discover succeeded
+	drmByDriver map[string]DRMBackend
+	hasDRM      bool
 	// sweepEvery thins the fdinfo walk: 1 (default) sweeps every tick, N sweeps
 	// every Nth tick and carries the previous fdinfo attribution in between.
 	sweepEvery atomic.Int32
-	tick       uint64
+	// procsNeeded controls whether per-process GPU attribution is consumed by
+	// the UI. When false and every active DRM device has a hardware/PMU
+	// utilisation counter, fdinfo sweeps and vendor process queries are skipped.
+	procsNeeded          atomic.Bool
+	allDRMHaveDeviceUtil bool
+	tick                 uint64
 	// lastFDinfo holds the fdinfo-attributed usage of the last sweep, per
 	// device. Between sweeps it is MERGED with the freshly sampled vendor
 	// process maps (NVML), never substituted for them.
@@ -44,14 +50,21 @@ type Registry struct {
 	// Discover has never seen (hot-plug).
 	needsRediscover bool
 	sysRoot         string
+	rank            rankCache
 	Warnings        []string
 }
 
 // NewRegistry builds a registry. Order of collectors is irrelevant.
 func NewRegistry(sw FdinfoSweeper, cs ...Collector) *Registry {
-	return &Registry{collectors: cs, sweeper: sw, tracker: drmfd.NewTracker(),
-		statics: map[string]models.GPUStatic{}, owner: map[string]Collector{},
+	r := &Registry{
+		collectors: cs,
+		sweeper:    sw,
+		tracker:    drmfd.NewTracker(),
+		statics:    map[string]models.GPUStatic{},
+		owner:      map[string]Collector{},
 	}
+	r.procsNeeded.Store(true)
+	return r
 }
 
 // SetSysRoot configures the sysfs root used as a fallback when ranking GPUs
@@ -71,6 +84,14 @@ func (r *Registry) SetSweepEvery(n int) {
 	r.sweepEvery.Store(int32(n))
 }
 
+// SetProcsNeeded informs the registry whether the UI currently consumes
+// per-process GPU usage. When false, NVML process sampling is skipped, and the
+// DRM fdinfo sweep is also skipped once every active DRM device is confirmed
+// to provide a device-level utilisation counter.
+func (r *Registry) SetProcsNeeded(needed bool) {
+	r.procsNeeded.Store(needed)
+}
+
 // Discover probes every collector. ErrVendorAbsent is not a warning, but a
 // collector may explain an absence that the user can act on (for example an
 // NVIDIA driver present while the binary was built without NVML support).
@@ -82,6 +103,7 @@ func (r *Registry) Discover(ctx context.Context) {
 	active := make([]Collector, 0, len(r.collectors))
 	statics := make(map[string]models.GPUStatic, len(r.statics))
 	owner := make(map[string]Collector, len(r.owner))
+	drmByDriver := map[string]DRMBackend{}
 	for _, c := range r.collectors {
 		devs, err := c.Discover(ctx)
 		if err != nil {
@@ -100,12 +122,21 @@ func (r *Registry) Discover(ctx context.Context) {
 			continue
 		}
 		active = append(active, c)
+		if be, ok := c.(DRMBackend); ok {
+			for _, drv := range be.Drivers() {
+				drmByDriver[drv] = be
+			}
+		}
 		for _, d := range devs {
 			statics[d.ID], owner[d.ID] = d, c
 		}
 	}
 	r.active, r.statics, r.owner = active, statics, owner
+	r.drmByDriver = drmByDriver
+	r.hasDRM = len(drmByDriver) > 0
+	r.allDRMHaveDeviceUtil = false
 	r.needsRediscover = false
+	r.rank.reset(statics, r.sysRoot)
 }
 
 // NeedsRediscover reports whether the last Sample saw a device the registry has
@@ -131,6 +162,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		procs    = map[string]map[uint32]models.GPUProcessUsage{}
 		items    []FdinfoItem
 	)
+	procsNeeded := r.procsNeeded.Load()
 	warn := func(s string) { mu.Lock(); r.Warnings = append(r.Warnings, s); mu.Unlock() }
 	for _, c := range r.active {
 		wg.Go(func() {
@@ -143,22 +175,29 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 				dynamics[d.ID] = d
 			}
 			mu.Unlock()
-			if ps, ok := c.(ProcessSampler); ok {
-				m, err := ps.SampleProcesses(ctx, now)
-				if err != nil {
-					warn(string(c.Vendor()) + " processes: " + err.Error())
+			if procsNeeded {
+				if ps, ok := c.(ProcessSampler); ok {
+					m, err := ps.SampleProcesses(ctx, now)
+					if err != nil {
+						warn(string(c.Vendor()) + " processes: " + err.Error())
+					}
+					mu.Lock()
+					maps.Copy(procs, m)
+					mu.Unlock()
 				}
-				mu.Lock()
-				maps.Copy(procs, m)
-				mu.Unlock()
 			}
 		})
 	}
 	r.tick++
-	// The first tick always sweeps so the UI has attribution immediately; after
-	// that the walk honours the cadence.
+	// Skip the fdinfo sweep completely when collectors are configured and none
+	// of the active ones use DRM (e.g. NVIDIA-only or headless hosts), or when
+	// per-process GPU stats are not needed and every active DRM device already
+	// reports a device-level counter.
 	every := max(int(r.sweepEvery.Load()), 1)
-	sweepNow := r.sweeper != nil && (r.tick == 1 || every <= 1 || r.tick%uint64(every) == 0)
+	drmActive := len(r.collectors) == 0 || r.hasDRM
+	fdinfoNeeded := procsNeeded || !r.allDRMHaveDeviceUtil
+	sweepNow := r.sweeper != nil && drmActive && fdinfoNeeded &&
+		(r.tick == 1 || every <= 1 || r.tick%uint64(every) == 0)
 	if sweepNow {
 		wg.Go(func() {
 			it, err := r.sweeper.Sweep(ctx, now)
@@ -186,13 +225,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 	fdprocs := map[string]map[uint32]models.GPUProcessUsage{}
 	if sweepNow {
 		for _, it := range items {
-			var be DRMBackend
-			for _, c := range r.active {
-				if b, ok := c.(DRMBackend); ok && contains(b.Drivers(), it.Rec.Driver) {
-					be = b
-					break
-				}
-			}
+			be := r.drmByDriver[it.Rec.Driver]
 			if be == nil {
 				continue
 			}
@@ -213,7 +246,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		}
 		r.tracker.EndCycle()
 		r.lastFDinfo = fdprocs
-	} else {
+	} else if r.hasDRM && fdinfoNeeded {
 		// Between sweeps: reuse the last fdinfo attribution so the table
 		// stays stable. Vendor process maps sampled above stay fresh.
 		fdprocs = r.lastFDinfo
@@ -231,7 +264,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 	// derived from it, a lower bound. Only DRM vendors use the fdinfo engine.
 	// The per-device check below decides whether this device's displayed
 	// utilisation actually depends on that attribution.
-
+	allDRMHaveUtil := r.hasDRM
 	out := make([]models.GPUSnapshot, 0, len(r.statics))
 	for id, st := range r.statics {
 		d := dynamics[id]
@@ -241,6 +274,9 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		_, drmVendor := r.owner[id].(DRMBackend)
 		limited := false
 		if drmVendor {
+			if !deviceUtil.OK {
+				allDRMHaveUtil = false
+			}
 			if deviceUtil.OK {
 				// A device counter sees every client, including processes whose
 				// /proc/<pid>/fd we cannot read. Flag the banner only when it
@@ -257,7 +293,8 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		out = append(out, models.GPUSnapshot{Static: st, Dynamic: d, Procs: procs[id],
 			AttributionLimited: limited})
 	}
-	SortSnapshots(out, r.sysRoot)
+	r.allDRMHaveDeviceUtil = allDRMHaveUtil
+	r.rank.sortSnapshots(out, r.sysRoot, now)
 	return out
 }
 
@@ -281,10 +318,6 @@ func (r *Registry) Close() {
 	for _, c := range r.collectors {
 		_ = c.Close()
 	}
-}
-
-func contains(l []string, s string) bool {
-	return slices.Contains(l, s)
 }
 
 func addOpt(a, b models.Opt[float64]) models.Opt[float64] {

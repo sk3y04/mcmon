@@ -90,6 +90,18 @@ type Options struct {
 	// headline utilisation is derived from that sweep, so throttling it while
 	// the Performance tab is visible would freeze the number for several ticks.
 	GPUVisible *atomic.Bool
+	// ProcNeeded is false when no active view renders process data (for example
+	// Performance Overview with top processes disabled, or while paused), so
+	// main() can skip /proc process scanning altogether.
+	ProcNeeded *atomic.Bool
+	// AppsVisible is true only while the Apps tab is active and unpaused, so
+	// main() skips desktop-entry/cgroup app matching on other tabs.
+	AppsVisible *atomic.Bool
+	// GPUProcsNeeded is false when per-process GPU attribution is not displayed
+	// (Services, paused, or Overview with top processes disabled), allowing the
+	// GPU registry to skip NVML process queries and DRM fdinfo sweeps whenever
+	// every active DRM GPU already has a device-level utilisation counter.
+	GPUProcsNeeded *atomic.Bool
 }
 
 // Tab indexes.
@@ -144,34 +156,15 @@ type Model struct {
 	warns  []warnEntry
 	uptime uint64
 
-	// dataGen advances on every data message and layout toggle that changes
-	// derived state; devCache/ovFrame* are rebuilt only when it moves, so a
-	// keypress or wheel event does not re-derive the whole device list/frame.
-	dataGen       uint64
-	devGen        uint64
-	devCache      []perfDevice
-	ovFrameGen    uint64
-	ovFrameW      int
-	ovFrameH      int
-	ovFrameFocus  int
-	ovFrameLines  []string
-	ovFrameBounds [][2]int
-
-	// Row lists are cached per tab: clampSelection and the render pass need
-	// the SAME list within one message, and rebuilding a 1000-row table twice
-	// per message is pure waste. The key captures every input besides the
-	// data generation (filter, sort, view toggles, expansion state).
-	// procGen/svcGen advance ONLY on their own domain's message, so a CPU
-	// sample does not invalidate the process rows; the cache is populated by
-	// the pointer-receiver Update path and survives into the value-receiver
-	// View path as a read-only hit. Tests that inject data directly must bump
-	// the matching generation (and expandedVer when they toggle expansion).
-	expandedVer   uint64
-	procGen       uint64
-	svcGen        uint64
-	procRowsCache rowsCacheEntry
-	appRowsCache  rowsCacheEntry
-	svcRowsCache  rowsCacheEntry
+	// dataGen advances on Performance-domain updates and layout toggles;
+	// procGen/svcGen advance only on their own domain's updates. Derived caches
+	// live behind a pointer struct created in New() so entries populated during
+	// Bubble Tea's value-receiver View() persist across frames.
+	dataGen     uint64
+	expandedVer uint64
+	procGen     uint64
+	svcGen      uint64
+	cache       *renderCache
 
 	devSel int
 	rings  map[string]*Ring
@@ -198,10 +191,73 @@ type Model struct {
 	expandZFS bool
 	// Overview mode shows CPU, memory and every GPU as live cards instead of
 	// the device list. ovFocus is the focused card index, ovScroll the
-	// viewport offset of the (scrollable) card frame.
-	overview bool
-	ovFocus  int
-	ovScroll int
+	// viewport offset of the (scrollable) card frame. hideTopProcs hides the
+	// per-card top-process tails and allows collectors to skip process/fdinfo
+	// scanning when not needed for GPU utilisation.
+	overview     bool
+	ovFocus      int
+	ovScroll     int
+	hideTopProcs bool
+}
+
+// renderCache holds derived view state behind a pointer so value-receiver
+// View() calls share and persist cached device lists, table rows, Overview
+// layouts, and full frames on the single Bubble Tea event-loop goroutine.
+type renderCache struct {
+	devGen        uint64
+	devExpandZFS  bool
+	devCache      []perfDevice
+	ovFrameGen    uint64
+	ovFrameProc   uint64
+	ovFrameW      int
+	ovFrameH      int
+	ovFrameFocus  int
+	ovFrameNoProc bool
+	ovFrameLines  []string
+	ovFrameBounds [][2]int
+	procRowsCache rowsCacheEntry
+	appRowsCache  rowsCacheEntry
+	svcRowsCache  rowsCacheEntry
+	frameKey      viewCacheKey
+	frameValid    bool
+	frame         string
+}
+
+// viewCacheKey captures every visible input of a rendered terminal frame so
+// View() can return the cached string with zero allocations when paused or
+// when an off-tab telemetry domain updates.
+type viewCacheKey struct {
+	width, height int
+	tab           int
+	paused        bool
+	showHelp      bool
+	filtering     bool
+	filter        string
+	uptimeMin     uint64
+	status        string
+	warn          string
+	hasConfirm    bool
+	confirmQ      string
+	tabDataGen    uint64
+	procGen       uint64
+	devSel        int
+	showVirtual   bool
+	hideIdle      bool
+	expandZFS     bool
+	overview      bool
+	ovFocus       int
+	ovScroll      int
+	hideTopProcs  bool
+	selKey        string
+	sortCol       int
+	reverse       bool
+	flat          bool
+	merged        bool
+	expandedVer   uint64
+	hasDrawer     bool
+	drawerName    string
+	drawerLen     int
+	drawerErr     string
 }
 
 type drawerState struct {
@@ -216,6 +272,7 @@ func New(o Options) Model {
 		opts:  o,
 		pal:   newPalette(),
 		rings: map[string]*Ring{},
+		cache: &renderCache{},
 		apps:  tabState{expanded: map[string]bool{}},
 		procs: tabState{expanded: map[string]bool{}},
 		svc:   tabState{expanded: map[string]bool{}},
@@ -236,11 +293,22 @@ func (m *Model) setTab(tab int) {
 // on those tabs and on Performance (the device list, the inspector and the
 // Overview cards), but not on Services.
 func (m *Model) syncVisibility() {
+	procTab := m.tab == tabApps || m.tab == tabProcesses
 	if m.opts.ProcVisible != nil {
-		m.opts.ProcVisible.Store(m.tab == tabApps || m.tab == tabProcesses)
+		m.opts.ProcVisible.Store(procTab)
 	}
 	if m.opts.GPUVisible != nil {
 		m.opts.GPUVisible.Store(m.tab != tabServices)
+	}
+	overviewNoProcs := m.tab == tabPerformance && m.overview && m.hideTopProcs
+	if m.opts.ProcNeeded != nil {
+		m.opts.ProcNeeded.Store(!m.paused && !overviewNoProcs)
+	}
+	if m.opts.AppsVisible != nil {
+		m.opts.AppsVisible.Store(!m.paused && m.tab == tabApps)
+	}
+	if m.opts.GPUProcsNeeded != nil {
+		m.opts.GPUProcsNeeded.Store(!m.paused && m.tab != tabServices && !overviewNoProcs)
 	}
 }
 
@@ -499,7 +567,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.noteErr("process", msg.Err, msg.At)
 		if !m.paused {
 			m.table = msg.Snap
-			m.dataGen++
 			m.procGen++
 			m.clampSelection()
 		}
@@ -509,7 +576,6 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.noteErr("service", msg.Err, msg.At)
 		if !m.paused {
 			m.svcs = msg.Snap
-			m.dataGen++
 			m.svcGen++
 			m.clampSelection()
 		}
@@ -691,14 +757,87 @@ func (m Model) View() tea.View {
 }
 
 // safeRender contains a render panic: one bad snapshot must degrade to an
-// error frame, never take the monitor down.
+// error frame, never take the monitor down. Results are cached by visible
+// state so paused or off-tab updates skip recomputing the screen.
 func (m Model) safeRender() (out string) {
 	defer func() {
 		if r := recover(); r != nil {
 			out = fmt.Sprintf("mcmon: render error: %v\npress q to quit", r)
 		}
 	}()
+	if m.cache != nil {
+		key := m.currentViewKey()
+		if m.cache.frameValid && m.cache.frameKey == key {
+			return m.cache.frame
+		}
+		out = m.render()
+		m.cache.frameKey = key
+		m.cache.frame = out
+		m.cache.frameValid = true
+		return out
+	}
 	return m.render()
+}
+
+func (m Model) currentViewKey() viewCacheKey {
+	k := viewCacheKey{
+		width:     m.width,
+		height:    m.height,
+		tab:       m.tab,
+		paused:    m.paused,
+		showHelp:  m.showHelp,
+		filtering: m.filtering,
+		filter:    m.filter,
+		uptimeMin: m.uptime / 60,
+		status:    m.activeStatus(),
+		warn:      m.latestWarn(),
+	}
+	if m.confirm != nil {
+		k.hasConfirm = true
+		k.confirmQ = m.confirm.question
+	}
+	switch m.tab {
+	case tabPerformance:
+		k.tabDataGen = m.dataGen
+		if !m.overview || !m.hideTopProcs {
+			k.procGen = m.procGen
+		}
+		k.devSel = m.devSel
+		k.showVirtual = m.showVirtual
+		k.hideIdle = m.hideIdle
+		k.expandZFS = m.expandZFS
+		k.overview = m.overview
+		k.ovFocus = m.ovFocus
+		k.ovScroll = m.ovScroll
+		k.hideTopProcs = m.hideTopProcs
+	case tabApps:
+		k.tabDataGen = m.procGen
+		k.selKey = m.apps.selKey
+		k.sortCol = m.apps.sortCol
+		k.reverse = m.apps.reverse
+		k.expandedVer = m.expandedVer
+	case tabProcesses:
+		k.tabDataGen = m.procGen
+		k.selKey = m.procs.selKey
+		k.sortCol = m.procs.sortCol
+		k.reverse = m.procs.reverse
+		k.flat = m.procs.flat
+		k.merged = m.procs.merged
+	default:
+		k.tabDataGen = m.svcGen
+		k.selKey = m.svc.selKey
+		k.sortCol = m.svc.sortCol
+		k.reverse = m.svc.reverse
+		if m.drawer != nil {
+			k.hasDrawer = true
+			k.drawerName = m.drawer.name
+			k.drawerLen = len(m.drawer.lines)
+			if m.drawer.err != nil {
+				k.drawerErr = m.drawer.err.Error()
+			}
+		}
+	}
+	return k
 }
 
 func (m Model) bodyHeight() int {
@@ -747,6 +886,7 @@ func (m Model) renderHelp() string {
 		"",
 		m.pal.heading.Render("Performance"),
 		"  o                       toggle Overview cards / Detail list",
+		"  t                       Overview: hide / show top processes",
 		"  enter                   open focused card in Detail, or toggle virtual NICs",
 		"  v / space               expand / collapse virtual & container NICs",
 		"  z                       expand / collapse ZFS pool member disks",

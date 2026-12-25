@@ -160,4 +160,46 @@ func TestMixedVendorsAbsentNVIDIAAndTwoArc(t *testing.T) {
 	}
 }
 
+func TestRegistrySkipsFdinfoWithoutDRMBackend(t *testing.T) {
+	sw := &fakeSweep{items: [][]FdinfoItem{{}, {}}}
+	r := NewRegistry(sw, &probeNV{val: 33})
+	ctx := context.Background()
+	r.Discover(ctx)
+	now := time.Unix(100, 0)
+	r.Sample(ctx, now)
+	r.Sample(ctx, now.Add(time.Second))
+	if sw.n != 0 {
+		t.Fatalf("fdinfo sweeper ran %d times without any active DRM backend, want 0", sw.n)
+	}
+}
+
+func TestRegistrySkipsFdinfoWhenProcsNotNeededAndDeviceUtilPresent(t *testing.T) {
+	ctx := context.Background()
+	now := time.Unix(100, 0)
+
+	// With a working device counter, SetProcsNeeded(false) stops sweeping after tick 1 confirms it.
+	swCounter := &fakeSweep{items: [][]FdinfoItem{{}, {}, {}}}
+	rCounter := NewRegistry(swCounter, fakeXeCounter{})
+	rCounter.Discover(ctx)
+	rCounter.SetProcsNeeded(false)
+	rCounter.Sample(ctx, now)
+	rCounter.Sample(ctx, now.Add(time.Second))
+	rCounter.Sample(ctx, now.Add(2*time.Second))
+	if swCounter.n != 1 {
+		t.Fatalf("sweeps with device util and procs unneeded = %d, want 1", swCounter.n)
+	}
+
+	// Without a device counter (e.g. Intel without CAP_PERFMON), fdinfo must keep running.
+	swFallback := &fakeSweep{items: [][]FdinfoItem{{}, {}, {}}}
+	rFallback := NewRegistry(swFallback, fakeXe{})
+	rFallback.Discover(ctx)
+	rFallback.SetProcsNeeded(false)
+	rFallback.Sample(ctx, now)
+	rFallback.Sample(ctx, now.Add(time.Second))
+	rFallback.Sample(ctx, now.Add(2*time.Second))
+	if swFallback.n != 3 {
+		t.Fatalf("sweeps without device util = %d, want 3 (headline util relies on fdinfo)", swFallback.n)
+	}
+}
+
 var _ = errors.Is

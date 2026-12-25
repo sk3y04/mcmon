@@ -5,12 +5,17 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
 const integratedVRAMThreshold = 2 << 30
+
+// rankConnInterval bounds how often DRM connector status files are re-read for
+// multi-GPU ordering in Registry.Sample.
+const rankConnInterval = 5 * time.Second
 
 type deviceRank struct {
 	connectedDisplay bool
@@ -24,6 +29,119 @@ type deviceRank struct {
 type rankedSnapshot struct {
 	snap models.GPUSnapshot
 	rank deviceRank
+}
+
+// staticRankMeta caches immutable per-device sysfs signals (resolved DRM card
+// path, card index, and boot_vga) across 1 Hz samples between Discover cycles.
+type staticRankMeta struct {
+	cardPath     string
+	drmDir       string
+	cardName     string
+	hasCardIndex bool
+	cardIndex    int
+	bootVGA      bool
+}
+
+type rankCache struct {
+	meta           map[string]staticRankMeta
+	connectedByDir map[string]map[string]bool
+	connectedAt    time.Time
+}
+
+func (rc *rankCache) reset(statics map[string]models.GPUStatic, sysRoot string) {
+	rc.meta = make(map[string]staticRankMeta, len(statics))
+	rc.connectedByDir = nil
+	rc.connectedAt = time.Time{}
+	if len(statics) < 2 {
+		return
+	}
+	var drmByPDev map[string]sysfsutil.DRMDevice
+	drmLoaded := false
+	for id, st := range statics {
+		pciBDF := strings.ToLower(strings.TrimSpace(st.ID))
+		cardPath := ""
+		if st.CardPath.OK && st.CardPath.V != "" {
+			cardPath = sysfsutil.NormalizeCardPath(st.CardPath.V)
+		} else if pciBDF != "" && sysRoot != "" {
+			if !drmLoaded {
+				drmLoaded = true
+				if devs, err := sysfsutil.EnumerateDRM(sysRoot); err == nil {
+					drmByPDev = make(map[string]sysfsutil.DRMDevice, len(devs))
+					for _, d := range devs {
+						if d.PDev == "" || !d.Enable {
+							continue
+						}
+						if _, exists := drmByPDev[d.PDev]; !exists {
+							drmByPDev[d.PDev] = d
+						}
+					}
+				}
+			}
+			if drm, ok := drmByPDev[pciBDF]; ok {
+				cardPath = sysfsutil.NormalizeCardPath(drm.CardPath)
+			}
+		}
+		m := staticRankMeta{
+			cardPath: cardPath,
+			bootVGA:  sysfsutil.BootVGA(cardPath, sysRoot, pciBDF),
+		}
+		if cardPath != "" {
+			m.drmDir = filepath.Dir(cardPath)
+			m.cardName = filepath.Base(cardPath)
+			if idx, ok := sysfsutil.CardIndex(cardPath); ok {
+				m.hasCardIndex = true
+				m.cardIndex = idx
+			}
+		}
+		rc.meta[id] = m
+	}
+}
+
+func (rc *rankCache) sortSnapshots(snaps []models.GPUSnapshot, sysRoot string, now time.Time) {
+	if len(snaps) < 2 {
+		return
+	}
+	if len(rc.meta) == 0 {
+		SortSnapshots(snaps, sysRoot)
+		return
+	}
+	if rc.connectedByDir == nil || now.Sub(rc.connectedAt) >= rankConnInterval {
+		rc.connectedByDir = map[string]map[string]bool{}
+		for _, m := range rc.meta {
+			if m.drmDir == "" {
+				continue
+			}
+			if _, ok := rc.connectedByDir[m.drmDir]; !ok {
+				rc.connectedByDir[m.drmDir] = sysfsutil.ConnectedDRMCards(m.drmDir)
+			}
+		}
+		rc.connectedAt = now
+	}
+	ranked := make([]rankedSnapshot, len(snaps))
+	for i, s := range snaps {
+		m, ok := rc.meta[s.Static.ID]
+		if !ok {
+			SortSnapshots(snaps, sysRoot)
+			return
+		}
+		r := deviceRank{
+			discrete:     isDiscrete(s),
+			bootVGA:      m.bootVGA,
+			hasCardIndex: m.hasCardIndex,
+			cardIndex:    m.cardIndex,
+			pciBDF:       strings.ToLower(strings.TrimSpace(s.Static.ID)),
+		}
+		if m.drmDir != "" {
+			r.connectedDisplay = rc.connectedByDir[m.drmDir][m.cardName]
+		}
+		ranked[i] = rankedSnapshot{snap: s, rank: r}
+	}
+	slices.SortFunc(ranked, func(a, b rankedSnapshot) int {
+		return compareRank(a.rank, b.rank)
+	})
+	for i := range ranked {
+		snaps[i] = ranked[i].snap
+	}
 }
 
 // SortSnapshots orders GPU snapshots deterministically so the primary GPU is

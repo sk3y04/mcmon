@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/sk3y04/mcmon/internal/models"
 )
@@ -64,12 +65,38 @@ func OptString(v models.Opt[string]) string {
 	return v.V
 }
 
+const spaceRun = "                                                                " +
+	"                                                                " +
+	"                                                                " +
+	"                                                                "
+
+func spaces(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	if n <= len(spaceRun) {
+		return spaceRun[:n]
+	}
+	return strings.Repeat(" ", n)
+}
+
+// displayWidth returns the terminal cell width of s, taking a fast path when s
+// contains only printable ASCII (no ANSI escapes or multi-byte runes).
+func displayWidth(s string) int {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] >= 0x7f {
+			return lipgloss.Width(s)
+		}
+	}
+	return len(s)
+}
+
 // Truncate shortens s to at most width display cells, adding an ellipsis.
 func Truncate(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= width {
+	if displayWidth(s) <= width {
 		return s
 	}
 	if width == 1 {
@@ -78,7 +105,10 @@ func Truncate(s string, width int) string {
 	out := make([]rune, 0, width)
 	cells := 0
 	for _, r := range s {
-		w := lipgloss.Width(string(r))
+		w := 1
+		if r < 0x20 || r >= 0x7f {
+			w = lipgloss.Width(string(r))
+		}
 		if cells+w > width-1 {
 			break
 		}
@@ -90,27 +120,59 @@ func Truncate(s string, width int) string {
 
 // PadRight pads s with spaces to width display cells (truncating if needed).
 func PadRight(s string, width int) string {
-	s = Truncate(s, width)
-	gap := width - lipgloss.Width(s)
-	if gap <= 0 {
+	if width <= 0 {
+		return ""
+	}
+	w := displayWidth(s)
+	if w > width {
+		s = Truncate(s, width)
+		w = displayWidth(s)
+	}
+	if w >= width {
 		return s
 	}
-	return s + strings.Repeat(" ", gap)
+	return s + spaces(width-w)
+}
+
+// padANSI truncates an ANSI-styled string to width cells and pads it with
+// spaces to exactly width cells in a single width check when it already fits.
+func padANSI(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	w := displayWidth(s)
+	if w > width {
+		s = ansi.Truncate(s, width, "…")
+		w = displayWidth(s)
+	}
+	if w >= width {
+		return s
+	}
+	return s + spaces(width-w)
 }
 
 // PadLeft right-aligns s within width display cells.
 func PadLeft(s string, width int) string {
-	s = Truncate(s, width)
-	gap := width - lipgloss.Width(s)
-	if gap <= 0 {
+	if width <= 0 {
+		return ""
+	}
+	w := displayWidth(s)
+	if w > width {
+		s = Truncate(s, width)
+		w = displayWidth(s)
+	}
+	if w >= width {
 		return s
 	}
-	return strings.Repeat(" ", gap) + s
+	return spaces(width-w) + s
 }
 
 // fit truncates s to width display cells without padding.
 func fit(s string, width int) string {
-	if lipgloss.Width(s) <= width {
+	if width <= 0 {
+		return ""
+	}
+	if displayWidth(s) <= width {
 		return s
 	}
 	return Truncate(s, width)
@@ -124,13 +186,14 @@ func clampLines(lines []string, width, height int) string {
 	if width < 1 {
 		width = 1
 	}
+	blank := spaces(width)
 	out := make([]string, 0, height)
-	for i := 0; i < height; i++ {
+	for i := range height {
 		if i < len(lines) {
 			out = append(out, PadRight(lines[i], width))
 			continue
 		}
-		out = append(out, strings.Repeat(" ", width))
+		out = append(out, blank)
 	}
 	return strings.Join(out, "\n")
 }

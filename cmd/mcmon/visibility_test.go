@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sk3y04/mcmon/internal/aggregator/appmatch"
 	"github.com/sk3y04/mcmon/internal/collectors/process"
 )
 
@@ -91,5 +92,86 @@ func TestAlwaysSampleWithoutVisibilityKeepsOldBehaviour(t *testing.T) {
 	}
 	if !second.At.Equal(t0.Add(time.Second)) {
 		t.Fatalf("without a visibility hook every tick must sample, At = %v", second.At)
+	}
+}
+
+func TestProcessTableSkipsWhenNotNeeded(t *testing.T) {
+	active := &atomic.Bool{}
+	needed := &atomic.Bool{}
+	needed.Store(true)
+	p := &processTable{
+		proc:   process.New(process.Options{ProcRoot: mkProcRoot(t), Workers: 1}),
+		active: active,
+		needed: needed,
+	}
+	ctx := context.Background()
+	t0 := time.Unix(3000, 0)
+
+	first, err := p.Collect(ctx, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !first.At.Equal(t0) {
+		t.Fatalf("first collect At = %v, want %v", first.At, t0)
+	}
+
+	// Overview with top processes disabled: must skip scanning even past idleRefresh.
+	needed.Store(false)
+	skipped, err := p.Collect(ctx, t0.Add(idleRefresh+5*time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !skipped.At.Equal(t0) {
+		t.Fatalf("process table scanned while needed=false: At = %v, want %v", skipped.At, t0)
+	}
+
+	// Re-enabling immediately refreshes on the next tick.
+	needed.Store(true)
+	tResumed := t0.Add(idleRefresh + 6*time.Second)
+	resumed, err := p.Collect(ctx, tResumed)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resumed.At.Equal(tResumed) {
+		t.Fatalf("process table did not refresh when needed became true: At = %v, want %v", resumed.At, tResumed)
+	}
+}
+
+func TestProcessTableSkipsAppMatchWhenAppsHidden(t *testing.T) {
+	proc := mkProcRoot(t)
+	appsDir := filepath.Join(t.TempDir(), "applications")
+	if err := os.MkdirAll(appsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	desktop := "[Desktop Entry]\nType=Application\nName=InitApp\nExec=/sbin/init\n"
+	if err := os.WriteFile(filepath.Join(appsDir, "init.desktop"), []byte(desktop), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	matcher := appmatch.NewMatcher(appmatch.Options{ProcRoot: proc, DataDirs: []string{filepath.Dir(appsDir)}})
+	appsVisible := &atomic.Bool{}
+	p := &processTable{
+		proc:       process.New(process.Options{ProcRoot: proc, Workers: 1}),
+		matcher:    matcher,
+		apps:       true,
+		appsActive: appsVisible,
+	}
+	ctx := context.Background()
+	t0 := time.Unix(4000, 0)
+
+	hidden, err := p.Collect(ctx, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hidden.Apps) != 0 {
+		t.Fatalf("apps matched while Apps tab hidden: %+v", hidden.Apps)
+	}
+
+	appsVisible.Store(true)
+	shown, err := p.Collect(ctx, t0.Add(time.Second))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(shown.Apps) != 1 || shown.Apps[0].Name != "InitApp" {
+		t.Fatalf("apps when visible = %+v, want [InitApp]", shown.Apps)
 	}
 }

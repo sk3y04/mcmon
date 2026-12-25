@@ -11,11 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/sk3y04/mcmon/internal/fsutil"
-
 	"github.com/sk3y04/mcmon/internal/collectors/gpu"
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/drmfd"
 	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -25,14 +24,24 @@ type Options struct {
 }
 
 type device struct {
-	st     models.GPUStatic
-	devDir string
-	card   string // cardN
-	driver string
-	hwmon  string
-	hasHwm bool
-	energy energyState
-	pmu    pmuState
+	st             models.GPUStatic
+	devDir         string
+	card           string // cardN
+	driver         string
+	hwmon          string
+	hasHwm         bool
+	pciePorts      []string
+	tempPath       string
+	hasFan         bool
+	powerLimitPath string
+	curFreqPath    string
+	maxClockMHz    models.Opt[float64]
+	memClockMHz    models.Opt[float64]
+	gttTotal       models.Opt[uint64]
+	hasGTTUsed     bool
+	memIoctlFailed bool
+	energy         energyState
+	pmu            pmuState
 }
 
 // Collector implements gpu.Collector and gpu.DRMBackend for xe and i915.
@@ -100,7 +109,8 @@ func (c *Collector) warnOnce(key, format string, args ...any) {
 	c.warn(format, args...)
 }
 
-// Discover enumerates Intel DRM cards.
+// Discover enumerates Intel DRM cards and caches static sysfs/hwmon paths so
+// SampleDevices avoids repeated globbing and ancestor walks at 1 Hz.
 func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 	devs, err := sysfsutil.EnumerateDRM(c.sysRoot)
 	if err != nil {
@@ -136,10 +146,34 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 			RenderNode: d.RenderNode,
 			Integrated: strings.HasSuffix(d.PDev, ":00:02.0"),
 		}
-		link := sysfsutil.PCIeLink(c.sysRoot, d.PDev)
+		ports, link := sysfsutil.PCIeResolve(c.sysRoot, d.PDev)
 		st.MaxPCIeGen, st.MaxPCIeLanes = link.MaxGen, link.MaxWidth
 		hw, ok := sysfsutil.FindHwmon(d.DeviceDir, d.Driver)
-		dev := device{st: st, devDir: d.DeviceDir, card: d.CardName, driver: d.Driver, hwmon: hw, hasHwm: ok}
+		dev := device{
+			st:        st,
+			devDir:    d.DeviceDir,
+			card:      d.CardName,
+			driver:    d.Driver,
+			hwmon:     hw,
+			hasHwm:    ok,
+			pciePorts: ports,
+		}
+		if d.Driver == "xe" {
+			dev.curFreqPath = filepath.Join(d.DeviceDir, "tile0", "gt0", "freq0", "cur_freq")
+			_, dev.maxClockMHz = xeClocks(d.DeviceDir)
+			if v, okG := fsutil.ReadUint(filepath.Join(d.DeviceDir, "mem_info_gtt_total")); okG {
+				dev.gttTotal = models.Some(v)
+			}
+			dev.hasGTTUsed = fileExists(filepath.Join(d.DeviceDir, "mem_info_gtt_used"))
+		} else {
+			dev.curFreqPath = filepath.Join(d.CardPath, "gt_cur_freq_mhz")
+			_, dev.maxClockMHz, dev.memClockMHz = i915Clocks(d.CardPath)
+		}
+		if ok {
+			dev.tempPath = findHwmonTempPath(hw, d.Driver)
+			dev.hasFan = fileExists(filepath.Join(hw, "fan1_input"))
+			dev.powerLimitPath = findPowerLimitPath(hw)
+		}
 		if old, ok := prev[d.PDev]; ok {
 			if old.driver == dev.driver && old.card == dev.card {
 				dev.energy, dev.pmu = old.energy, old.pmu
@@ -192,10 +226,20 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 			return out, err
 		}
 		d := &c.devs[i]
-		dyn := models.GPUDynamic{ID: d.st.ID, At: now}
+		dyn := models.GPUDynamic{
+			ID:          d.st.ID,
+			At:          now,
+			MaxClockMHz: d.maxClockMHz,
+			MemClockMHz: d.memClockMHz,
+			GTTTotal:    d.gttTotal,
+		}
 
+		if d.curFreqPath != "" {
+			if v, ok := fsutil.ReadUint(d.curFreqPath); ok && v > 0 {
+				dyn.ClockMHz = models.Some(float64(v))
+			}
+		}
 		if d.driver == "xe" {
-			dyn.ClockMHz, dyn.MaxClockMHz = xeClocks(d.devDir)
 			// Device busy from the xe PMU (needs CAP_PERFMON). When it is
 			// unavailable UtilizationPct stays null and the aggregator falls
 			// back to the per-process fdinfo sum.
@@ -206,46 +250,57 @@ func (c *Collector) SampleDevices(ctx context.Context, now time.Time) ([]models.
 			if busy.OK {
 				dyn.UtilizationPct = busy
 			}
-		} else {
-			dyn.ClockMHz, dyn.MaxClockMHz, dyn.MemClockMHz = i915Clocks(d.st.CardPath.Or(""))
 		}
-		link := sysfsutil.PCIeLink(c.sysRoot, d.st.ID)
-		dyn.PCIeGen, dyn.PCIeLanes = link.CurGen, link.CurWidth
+		dyn.PCIeGen, dyn.PCIeLanes = sysfsutil.PCIeCurrentLink(d.pciePorts)
 		if d.hasHwm {
-			dyn.TempC = hwmonTemp(d.hwmon, d.driver)
-			dyn.FanRPM = fanRPM(d.hwmon)
-			dyn.MaxPowerW = powerLimit(d.hwmon)
+			if d.tempPath != "" {
+				if t := sysfsutil.ReadFloatScaled(d.tempPath, 1.0/1000); t.OK && t.V > 0 {
+					dyn.TempC = t
+				}
+			}
+			if d.hasFan {
+				if v, ok := fsutil.ReadUint(filepath.Join(d.hwmon, "fan1_input")); ok {
+					dyn.FanRPM = models.Some(float64(v))
+				}
+			}
+			if d.powerLimitPath != "" {
+				if v, ok := fsutil.ReadUint(d.powerLimitPath); ok && v > 0 {
+					dyn.MaxPowerW = models.Some(float64(v) / 1e6)
+				}
+			}
 			dyn.PowerW = d.energy.watts(d.hwmon, d.driver, now)
 		} else {
 			c.warnOnce(d.st.ID+":hwmon", "%s: no hwmon for %s; temperature/power/fan are null", d.driver, d.st.ID)
 		}
 
-		// Device memory through the fixed-size UAPI ioctl.
-		cardNode := "/dev/dri/" + d.card
-		var mem MemInfo
-		var err error
-		if d.driver == "xe" {
-			mem, err = QueryXe(cardNode)
-		} else {
-			mem, err = QueryI915(cardNode)
-		}
-		switch {
-		case err != nil:
-			c.warnOnce(d.st.ID+":mem", "%s: memory ioctl on %s failed (%v); vram_used_from_fdinfo", d.driver, cardNode, err)
-		default:
-			if mem.Total > 0 {
-				dyn.VRAMTotal = models.Some(mem.Total)
-			}
-			if mem.UsedKnown {
-				dyn.VRAMUsed = models.Some(mem.Used)
+		// Device memory through the fixed-size UAPI ioctl. Once the ioctl
+		// fails (missing node or permissions), stop re-opening /dev/dri/cardN
+		// every second until the next Discover cycle refreshes the device list.
+		if !d.memIoctlFailed {
+			cardNode := "/dev/dri/" + d.card
+			var mem MemInfo
+			var err error
+			if d.driver == "xe" {
+				mem, err = QueryXe(cardNode)
 			} else {
-				c.warnOnce(d.st.ID+":used", "%s: memory usage not reported without CAP_PERFMON; vram_used_from_fdinfo", d.driver)
+				mem, err = QueryI915(cardNode)
+			}
+			switch {
+			case err != nil:
+				d.memIoctlFailed = true
+				c.warnOnce(d.st.ID+":mem", "%s: memory ioctl on %s failed (%v); vram_used_from_fdinfo", d.driver, cardNode, err)
+			default:
+				if mem.Total > 0 {
+					dyn.VRAMTotal = models.Some(mem.Total)
+				}
+				if mem.UsedKnown {
+					dyn.VRAMUsed = models.Some(mem.Used)
+				} else {
+					c.warnOnce(d.st.ID+":used", "%s: memory usage not reported without CAP_PERFMON; vram_used_from_fdinfo", d.driver)
+				}
 			}
 		}
-		if d.driver == "xe" {
-			if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_total")); ok {
-				dyn.GTTTotal = models.Some(v)
-			}
+		if d.hasGTTUsed {
 			if v, ok := fsutil.ReadUint(filepath.Join(d.devDir, "mem_info_gtt_used")); ok {
 				dyn.GTTUsed = models.Some(v)
 			}

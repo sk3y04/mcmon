@@ -13,7 +13,7 @@ func truncateWidth(s string, width int) string {
 	if width <= 0 {
 		return ""
 	}
-	if lipgloss.Width(s) <= width {
+	if displayWidth(s) <= width {
 		return s
 	}
 	return ansi.Truncate(s, width, "…")
@@ -41,7 +41,7 @@ func (m Model) pane(title string, content []string, width, height int, active bo
 	// ╭─ Title ───────────╮
 	t := Truncate(title, innerW-4)
 	label := " " + t + " "
-	fill := innerW - 1 - lipgloss.Width(label)
+	fill := innerW - 1 - displayWidth(label)
 	if fill < 0 {
 		label = PadRight(t, innerW-2)
 		fill = 0
@@ -50,15 +50,16 @@ func (m Model) pane(title string, content []string, width, height int, active bo
 		border.Render(strings.Repeat(b.Top, fill)+b.TopRight)
 	bottom := border.Render(b.BottomLeft + strings.Repeat(b.Bottom, innerW) + b.BottomRight)
 	left, right := border.Render(b.Left), border.Render(b.Right)
+	emptyRow := left + spaces(innerW) + right
 
 	out := make([]string, 0, height)
 	out = append(out, top)
 	for i := range innerH {
-		line := ""
-		if i < len(content) {
-			line = content[i]
+		if i < len(content) && content[i] != "" {
+			out = append(out, left+padANSI(content[i], innerW)+right)
+			continue
 		}
-		out = append(out, left+PadRight(truncateWidth(line, innerW), innerW)+right)
+		out = append(out, emptyRow)
 	}
 	return append(out, bottom)
 }
@@ -84,7 +85,7 @@ func (m Model) gridParts(left, right []kvCell, width int) []string {
 	}
 	cell := func(c kvCell) string {
 		if c.label == "" {
-			return strings.Repeat(" ", colW)
+			return spaces(colW)
 		}
 		style := c.style
 		if style.GetForeground() == (lipgloss.NoColor{}) {
@@ -92,7 +93,7 @@ func (m Model) gridParts(left, right []kvCell, width int) []string {
 		}
 		v := truncateWidth(c.value, colW-labelW)
 		line := m.pal.label.Render(PadRight(Truncate(c.label, labelW), labelW)) + style.Render(v)
-		return PadRight(line, colW)
+		return padANSI(line, colW)
 	}
 	n := max(len(right), len(left))
 	out := make([]string, 0, n)

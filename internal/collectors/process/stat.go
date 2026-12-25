@@ -147,22 +147,3 @@ func parseUint(b []byte) (uint64, bool) {
 	}
 	return v, true
 }
-
-// fields splits on ASCII whitespace. Only used on the cold paths (maps parsing).
-func fields(b []byte) []string {
-	var out []string
-	i := 0
-	for i < len(b) {
-		for i < len(b) && isSpace(b[i]) {
-			i++
-		}
-		start := i
-		for i < len(b) && !isSpace(b[i]) {
-			i++
-		}
-		if start < i {
-			out = append(out, string(b[start:i]))
-		}
-	}
-	return out
-}

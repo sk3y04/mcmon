@@ -8,7 +8,8 @@ package drmfd
 
 import (
 	"bytes"
-	"strconv"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 )
 
 // Record is one parsed fdinfo file.
@@ -35,6 +36,7 @@ var memPrefixes = [][]byte{
 }
 
 var (
+	kDRMPrefix   = []byte("drm-")
 	kEngineCap   = []byte("drm-engine-capacity-")
 	kEngine      = []byte("drm-engine-")
 	kTotalCycles = []byte("drm-total-cycles-")
@@ -52,6 +54,9 @@ func Parse(buf []byte) (rec Record, ok bool) {
 		} else {
 			line, buf = buf, nil
 		}
+		if !bytes.HasPrefix(line, kDRMPrefix) {
+			continue
+		}
 		c := bytes.IndexByte(line, ':') // split at FIRST ':'
 		if c <= 0 {
 			continue
@@ -64,9 +69,9 @@ func Parse(buf []byte) (rec Record, ok bool) {
 			rec.Driver = string(val)
 			ok = true
 		case bytes.Equal(key, []byte("drm-pdev")):
-			rec.PDev = string(bytes.ToLower(val))
+			rec.PDev = lowerASCIIString(val)
 		case bytes.Equal(key, []byte("drm-client-id")):
-			if n, err := strconv.ParseUint(string(val), 10, 64); err == nil {
+			if n, valid := fsutil.ParseUintBytes(val); valid {
 				rec.ClientID, rec.HasClientID = n, true
 			}
 		case bytes.HasPrefix(key, kEngineCap):
@@ -89,7 +94,7 @@ func Parse(buf []byte) (rec Record, ok bool) {
 			for _, p := range memPrefixes {
 				if bytes.HasPrefix(key, p) {
 					if n, unit, e := num(val); e {
-						rec.Mem = put(rec.Mem, string(key), n*unitMul(unit))
+						rec.Mem = put(rec.Mem, string(key), n*unitMulBytes(unit))
 					}
 					break
 				}
@@ -97,6 +102,15 @@ func Parse(buf []byte) (rec Record, ok bool) {
 		}
 	}
 	return rec, ok
+}
+
+func lowerASCIIString(b []byte) string {
+	for _, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			return string(bytes.ToLower(b))
+		}
+	}
+	return string(b)
 }
 
 func put(m map[string]uint64, k string, v uint64) map[string]uint64 {
@@ -107,31 +121,32 @@ func put(m map[string]uint64, k string, v uint64) map[string]uint64 {
 	return m
 }
 
-// num parses "<digits>[ <unit>]".
-func num(v []byte) (n uint64, unit string, ok bool) {
+// num parses "<digits>[ <unit>]" without allocating strings.
+func num(v []byte) (n uint64, unit []byte, ok bool) {
 	i := 0
 	for i < len(v) && v[i] >= '0' && v[i] <= '9' {
 		i++
 	}
 	if i == 0 {
-		return 0, "", false
+		return 0, nil, false
 	}
-	n, err := strconv.ParseUint(string(v[:i]), 10, 64)
-	if err != nil {
-		return 0, "", false
+	n, ok = fsutil.ParseUintBytes(v[:i])
+	if !ok {
+		return 0, nil, false
 	}
-	return n, string(bytes.TrimSpace(v[i:])), true
+	return n, bytes.TrimSpace(v[i:]), true
 }
 
-func unitMul(u string) uint64 {
-	switch u {
-	case "KiB":
-		return 1 << 10
-	case "MiB":
-		return 1 << 20
-	case "GiB":
-		return 1 << 30
-	default: // "", "B", "bytes", "ns"
-		return 1
+func unitMulBytes(u []byte) uint64 {
+	if len(u) == 3 && u[1] == 'i' && u[2] == 'B' {
+		switch u[0] {
+		case 'K':
+			return 1 << 10
+		case 'M':
+			return 1 << 20
+		case 'G':
+			return 1 << 30
+		}
 	}
+	return 1
 }

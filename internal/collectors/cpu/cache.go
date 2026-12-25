@@ -2,7 +2,6 @@ package cpu
 
 import (
 	"fmt"
-	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -120,12 +119,23 @@ func readSockets(sysRoot string) int {
 	return len(seen)
 }
 
-// readTemps finds the first hwmon of a CPU temperature driver and returns the
-// package reading plus the per-core channels the driver exposes. Intel
-// coretemp publishes "Core N" channels that map to logical CPUs through
-// topology/core_id; k10temp/zenpower only report Tctl/Tdie and per-CCD values,
-// which are not per-core, so those platforms get no per-core slice.
-func readTemps(sysRoot string, logical int) (pkg models.Opt[float64], perCore []models.Opt[float64]) {
+type coreTempChannel struct {
+	path   string
+	coreID int
+}
+
+// tempCache caches the static hwmon paths and logical-CPU-to-core_id mapping
+// discovered once at startup (and refreshed if the logical CPU count changes).
+type tempCache struct {
+	ready     bool
+	logical   int
+	pkgPath   string
+	channels  []coreTempChannel
+	coreForLC []int // index into channels for each logical CPU, or -1
+}
+
+func (tc *tempCache) discover(sysRoot string, logical int) {
+	*tc = tempCache{ready: true, logical: logical}
 	dirs, _ := filepath.Glob(filepath.Join(sysRoot, "class", "hwmon", "hwmon*"))
 	for _, d := range dirs {
 		name := readString(filepath.Join(d, "name"))
@@ -137,12 +147,9 @@ func readTemps(sysRoot string, logical int) (pkg models.Opt[float64], perCore []
 		default:
 			continue
 		}
-		pkg := models.None[float64]()
-		if v, ok := fsutil.ReadUint(filepath.Join(d, "temp1_input")); ok && v > 0 {
-			pkg = models.Some(float64(v) / 1000)
-		}
-		cores := map[int]float64{}
+		tc.pkgPath = filepath.Join(d, "temp1_input")
 		inputs, _ := filepath.Glob(filepath.Join(d, "temp*_input"))
+		byCore := map[int]int{}
 		for _, in := range inputs {
 			label := readString(strings.TrimSuffix(in, "_input") + "_label")
 			if !label.OK {
@@ -152,13 +159,70 @@ func readTemps(sysRoot string, logical int) (pkg models.Opt[float64], perCore []
 			if !ok {
 				continue
 			}
-			if v, ok := fsutil.ReadUint(in); ok && v > 0 {
-				cores[idx] = float64(v) / 1000
+			byCore[idx] = len(tc.channels)
+			tc.channels = append(tc.channels, coreTempChannel{path: in, coreID: idx})
+		}
+		if len(tc.channels) > 0 && logical > 0 {
+			tc.coreForLC = make([]int, logical)
+			for i := range logical {
+				tc.coreForLC[i] = -1
+				dir := fmt.Sprintf("cpu%d", i)
+				if v, ok := fsutil.ReadUint(filepath.Join(sysRoot, "devices", "system", "cpu", dir, "topology", "core_id")); ok {
+					if chIdx, ok := byCore[int(v)]; ok {
+						tc.coreForLC[i] = chIdx
+					}
+					continue
+				}
+				if chIdx, ok := byCore[i]; ok {
+					tc.coreForLC[i] = chIdx
+				}
 			}
 		}
-		return pkg, perCoreTemps(sysRoot, cores, logical)
+		return
 	}
-	return models.None[float64](), nil
+}
+
+func (tc *tempCache) read(sysRoot string, logical int) (pkg models.Opt[float64], perCore []models.Opt[float64]) {
+	if !tc.ready || tc.logical != logical {
+		tc.discover(sysRoot, logical)
+	}
+	if tc.pkgPath == "" {
+		return models.None[float64](), nil
+	}
+	if v, ok := fsutil.ReadUint(tc.pkgPath); ok && v > 0 {
+		pkg = models.Some(float64(v) / 1000)
+	}
+	if len(tc.channels) == 0 || len(tc.coreForLC) == 0 {
+		return pkg, nil
+	}
+	readings := make([]models.Opt[float64], len(tc.channels))
+	for i, ch := range tc.channels {
+		if v, ok := fsutil.ReadUint(ch.path); ok && v > 0 {
+			readings[i] = models.Some(float64(v) / 1000)
+		}
+	}
+	out := make([]models.Opt[float64], len(tc.coreForLC))
+	found := false
+	for i, chIdx := range tc.coreForLC {
+		if chIdx >= 0 && readings[chIdx].OK {
+			out[i] = readings[chIdx]
+			found = true
+		}
+	}
+	if !found {
+		return pkg, nil
+	}
+	return pkg, out
+}
+
+// readTemps finds the first hwmon of a CPU temperature driver and returns the
+// package reading plus the per-core channels the driver exposes. Intel
+// coretemp publishes "Core N" channels that map to logical CPUs through
+// topology/core_id; k10temp/zenpower only report Tctl/Tdie and per-CCD values,
+// which are not per-core, so those platforms get no per-core slice.
+func readTemps(sysRoot string, logical int) (pkg models.Opt[float64], perCore []models.Opt[float64]) {
+	var tc tempCache
+	return tc.read(sysRoot, logical)
 }
 
 // coreLabel parses a coretemp channel label ("Core 12") into a core index.
@@ -173,35 +237,3 @@ func coreLabel(label string) (int, bool) {
 	}
 	return n, true
 }
-
-// perCoreTemps expands the per-core sensor map to one value per logical CPU
-// using topology/core_id, so SMT siblings share their core's reading. Without
-// usable topology it falls back to a direct index mapping when the driver
-// exposes exactly one channel per logical CPU.
-func perCoreTemps(sysRoot string, cores map[int]float64, logical int) []models.Opt[float64] {
-	if len(cores) == 0 || logical <= 0 {
-		return nil
-	}
-	out := make([]models.Opt[float64], logical)
-	found := false
-	for i := range logical {
-		dir := fmt.Sprintf("cpu%d", i)
-		if v, ok := fsutil.ReadUint(filepath.Join(sysRoot, "devices", "system", "cpu", dir, "topology", "core_id")); ok {
-			if t, ok := cores[int(v)]; ok {
-				out[i] = models.Some(t)
-				found = true
-			}
-			continue
-		}
-		if t, ok := cores[i]; ok {
-			out[i] = models.Some(t)
-			found = true
-		}
-	}
-	if !found {
-		return nil
-	}
-	return out
-}
-
-var _ = os.ErrNotExist

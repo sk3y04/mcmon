@@ -2,7 +2,8 @@ package cpu
 
 import (
 	"bytes"
-	"strconv"
+
+	"github.com/sk3y04/mcmon/internal/fsutil"
 )
 
 // times holds the ten numeric fields of a /proc/stat cpu line.
@@ -13,14 +14,15 @@ type times struct {
 	user, nice, system, idle, iowait, irq, softirq, steal, guest, guestNice uint64
 }
 
-// statLine is one `cpu`/`cpuN` line of /proc/stat.
+// statLine is one `cpu`/`cpuN` line of /proc/stat. idx is -1 for the aggregate
+// "cpu" line and N >= 0 for "cpuN".
 type statLine struct {
-	name string
-	t    times
+	idx int
+	t   times
 }
 
-// parseStat parses the cpu lines of /proc/stat. The aggregate line is named
-// "cpu"; per-thread lines are "cpu0", "cpu1", ...
+// parseStat parses the cpu lines of /proc/stat without per-field string
+// allocations.
 func parseStat(b []byte) []statLine {
 	var out []statLine
 	for len(b) > 0 {
@@ -33,27 +35,56 @@ func parseStat(b []byte) []statLine {
 		if !bytes.HasPrefix(line, []byte("cpu")) {
 			continue
 		}
-		f := bytes.Fields(line)
-		// A cpu line needs the label plus at least the four mandatory fields.
-		if len(f) < 5 {
-			continue
-		}
-		name := string(f[0])
-		// Reject labels such as "cpufreq" that merely start with "cpu".
-		if name != "cpu" && !allDigits(name[3:]) {
-			continue
-		}
-		var t times
-		vals := []*uint64{&t.user, &t.nice, &t.system, &t.idle, &t.iowait,
-			&t.irq, &t.softirq, &t.steal, &t.guest, &t.guestNice}
-		for i := 0; i < len(vals) && i+1 < len(f); i++ {
-			if n, err := strconv.ParseUint(string(f[i+1]), 10, 64); err == nil {
-				*vals[i] = n
+		tok, rest := nextToken(line)
+		var idx int
+		if len(tok) == 3 {
+			idx = -1
+		} else {
+			n, ok := fsutil.ParseUintBytes(tok[3:])
+			if !ok {
+				continue
 			}
+			idx = int(n)
 		}
-		out = append(out, statLine{name: name, t: t})
+		var vals [10]uint64
+		count := 0
+		for count < len(vals) {
+			var field []byte
+			field, rest = nextToken(rest)
+			if len(field) == 0 {
+				break
+			}
+			if n, ok := fsutil.ParseUintBytes(field); ok {
+				vals[count] = n
+			}
+			count++
+		}
+		// A cpu line needs at least the four mandatory fields.
+		if count < 4 {
+			continue
+		}
+		out = append(out, statLine{
+			idx: idx,
+			t: times{
+				user: vals[0], nice: vals[1], system: vals[2], idle: vals[3],
+				iowait: vals[4], irq: vals[5], softirq: vals[6], steal: vals[7],
+				guest: vals[8], guestNice: vals[9],
+			},
+		})
 	}
 	return out
+}
+
+func nextToken(b []byte) (tok, rest []byte) {
+	i := 0
+	for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r') {
+		i++
+	}
+	start := i
+	for i < len(b) && b[i] != ' ' && b[i] != '\t' && b[i] != '\r' {
+		i++
+	}
+	return b[start:i], b[i:]
 }
 
 func allDigits(s string) bool {

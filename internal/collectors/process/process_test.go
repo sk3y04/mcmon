@@ -346,3 +346,41 @@ func TestExecveRefreshesStaticCache(t *testing.T) {
 		t.Fatalf("cmd after execve = %v", second[7].Cmd)
 	}
 }
+
+func TestIODeniedCachedUntilPIDReuse(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("EACCES test needs non-root uid")
+	}
+	root := t.TempDir()
+	put(t, filepath.Join(root, "stat"), []byte("cpu  0 0 0 0 0 0 0 0 0 0\ncpu0 0 0 0 0 0 0 0 0 0 0\n"))
+	put(t, filepath.Join(root, "8", "stat"), []byte("8 (rootd) S 1 8 8 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 500 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n"))
+	put(t, filepath.Join(root, "8", "statm"), []byte("100 10 0 0 0 0 0\n"))
+	ioPath := filepath.Join(root, "8", "io")
+	put(t, ioPath, []byte("read_bytes: 100\nwrite_bytes: 0\n"))
+	if err := os.Chmod(ioPath, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(ioPath, 0o644) })
+
+	c := New(Options{ProcRoot: root, Workers: 1})
+	t0 := time.Unix(1000, 0)
+	if _, err := c.Collect(context.Background(), t0); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.TakeWarnings()) == 0 {
+		t.Fatal("expected EACCES io warning on tick 1")
+	}
+
+	// Simulate PID reuse (new starttime) with readable io.
+	if err := os.Chmod(ioPath, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	put(t, ioPath, []byte("read_bytes: 0\nwrite_bytes: 0\n"))
+	put(t, filepath.Join(root, "8", "stat"), []byte("8 (userapp) S 1 8 8 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 999 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0\n"))
+	if _, err := c.Collect(context.Background(), t0.Add(time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if w := c.TakeWarnings(); len(w) != 0 {
+		t.Fatalf("unexpected warnings after PID reuse: %v", w)
+	}
+}

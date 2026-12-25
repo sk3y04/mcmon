@@ -27,11 +27,13 @@ func serviceState(s models.Service) string {
 
 func (m *Model) serviceRows() []row {
 	key := rowsKey{filter: m.filter, sortCol: m.svc.sortCol, reverse: m.svc.reverse}
-	if m.svcRowsCache.rows != nil && m.svcRowsCache.gen == m.svcGen && m.svcRowsCache.key == key {
-		return m.svcRowsCache.rows
+	if m.cache != nil && m.cache.svcRowsCache.rows != nil && m.cache.svcRowsCache.gen == m.svcGen && m.cache.svcRowsCache.key == key {
+		return m.cache.svcRowsCache.rows
 	}
 	rows := m.buildServiceRows()
-	m.svcRowsCache = rowsCacheEntry{m.svcGen, key, rows}
+	if m.cache != nil {
+		m.cache.svcRowsCache = rowsCacheEntry{m.svcGen, key, rows}
+	}
 	return rows
 }
 

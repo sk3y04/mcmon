@@ -3,15 +3,16 @@
 package cpu
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
-	"strings"
 	"time"
 
+	"github.com/sk3y04/mcmon/internal/fsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -24,13 +25,20 @@ type Options struct {
 // Collector samples the CPU domain once per call.
 type Collector struct {
 	procRoot, sysRoot string
-	prev              map[string]times
+	prevOverall       times
+	prevOverallOK     bool
+	prevCPU           map[int]times
+	statBuf           []byte
 	warnings          []string
 	rapl              raplState
 	raplWarned        bool
+	temps             tempCache
+	freqPaths         []string
 	countsAt          time.Time
 	procs, threads    int
-	staticAt          time.Time
+	hwInit            bool
+	hwLogical         int
+	policyAt          time.Time
 	stat              cpuStatic
 	powercapOK        *bool
 	// readDir is os.ReadDir; tests swap it to exercise the error paths.
@@ -48,9 +56,10 @@ type cpuStatic struct {
 	isVM                  bool
 }
 
-// staticInterval bounds how often the slow sysfs tree walks (caches, sockets,
-// cpuinfo) are repeated.
-const staticInterval = 30 * time.Second
+// policyInterval bounds how often mutable cpufreq policy files (governor, EPP,
+// policy list) are re-read. Hardware-immutable fields (model, virt, caches,
+// sockets) are read once at startup and on logical CPU count changes.
+const policyInterval = 30 * time.Second
 
 // countsInterval bounds how often the process/thread census is refreshed.
 const countsInterval = 5 * time.Second
@@ -64,7 +73,13 @@ func New(o Options) *Collector {
 	if sys == "" {
 		sys = "/sys"
 	}
-	return &Collector{procRoot: proc, sysRoot: sys, prev: map[string]times{}, readDir: os.ReadDir}
+	return &Collector{
+		procRoot: proc,
+		sysRoot:  sys,
+		prevCPU:  map[int]times{},
+		statBuf:  make([]byte, 4096),
+		readDir:  os.ReadDir,
+	}
 }
 
 // Name implements collectors.Collector.
@@ -85,10 +100,13 @@ func (c *Collector) warn(format string, args ...any) {
 func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnapshot, error) {
 	s := models.CPUSnapshot{At: now}
 
-	b, err := os.ReadFile(filepath.Join(c.procRoot, "stat"))
+	b, err := fsutil.ReadInto(filepath.Join(c.procRoot, "stat"), c.statBuf)
 	if err != nil {
 		c.warn("cpu: stat: %v", err)
 		return s, nil
+	}
+	if cap(b) > cap(c.statBuf) {
+		c.statBuf = b[:cap(b)]
 	}
 	stats := parseStat(b)
 	if len(stats) == 0 {
@@ -102,32 +120,30 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		util float64
 		kern float64
 	}
-	var threads []thread
-	var overall *times
-	next := make(map[string]times, len(stats))
+	threads := make([]thread, 0, len(stats))
+	hasOverall := false
+	seenCPU := make(map[int]times, len(stats))
 	for i := range stats {
 		l := &stats[i]
-		next[l.name] = l.t
-		util, kern := 0.0, 0.0
-		if prev, ok := c.prev[l.name]; ok {
-			util, kern = pct(prev, l.t)
-		}
-		if l.name == "cpu" {
-			s.UtilizationPct, s.KernelPct = util, kern
-			t := l.t
-			overall = &t
+		if l.idx < 0 {
+			if c.prevOverallOK {
+				s.UtilizationPct, s.KernelPct = pct(c.prevOverall, l.t)
+			}
+			c.prevOverall, c.prevOverallOK = l.t, true
+			hasOverall = true
 			continue
 		}
-		idx, err := strconv.Atoi(l.name[3:])
-		if err != nil {
-			continue // cpu<N> is the only shape; skip a malformed line
+		util, kern := 0.0, 0.0
+		if prev, ok := c.prevCPU[l.idx]; ok {
+			util, kern = pct(prev, l.t)
 		}
-		threads = append(threads, thread{idx: idx, util: util, kern: kern})
+		seenCPU[l.idx] = l.t
+		threads = append(threads, thread{idx: l.idx, util: util, kern: kern})
 	}
-	if overall == nil {
+	if !hasOverall {
 		c.warn("cpu: stat: aggregate line missing")
 	}
-	c.prev = next
+	c.prevCPU = seenCPU
 	sort.Slice(threads, func(i, j int) bool { return threads[i].idx < threads[j].idx })
 	s.LogicalCPUs = len(threads)
 	s.PerThreadPct = make([]float64, len(threads))
@@ -137,43 +153,49 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 		s.PerThreadKernel[i] = t.kern
 	}
 
-	// /proc/cpuinfo is tens of KiB on a many-core host: read it at most once per
-	// Collect, and only when the static fields are due or cpufreq cannot answer.
-	var ciBytes []byte
-	if c.staticAt.IsZero() || now.Sub(c.staticAt) >= staticInterval {
-		c.stat = cpuStatic{}
-		var err error
-		ciBytes, err = os.ReadFile(filepath.Join(c.procRoot, "cpuinfo"))
-		if err == nil {
+	// Hardware-immutable metadata is read once at startup; topology-derived
+	// fields (sockets, caches) refresh only when the logical CPU count changes.
+	var ciInfo *cpuInfo
+	if !c.hwInit {
+		if ciBytes, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
 			info := parseCPUInfo(ciBytes)
+			ciInfo = &info
 			c.stat.name = prettyModel(info.model)
-			f := readFreq(c.sysRoot, info)
-			c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp = f.base, f.governor, f.driver, f.epp
 			c.stat.virt, c.stat.isVM = virtualization(info, c.procRoot)
 		} else {
 			c.warn("cpu: cpuinfo: %v", err)
 		}
+		c.stat.base, c.stat.driver = readFreqStatic(c.sysRoot)
+		c.hwInit = true
+	}
+	topologyChanged := c.hwLogical != s.LogicalCPUs
+	if topologyChanged {
 		c.stat.sockets = readSockets(c.sysRoot)
 		cs := readCaches(c.sysRoot)
 		c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4 = cs.l1, cs.l2, cs.l3, cs.l4
-		c.staticAt = now
+		c.hwLogical = s.LogicalCPUs
 	}
-	// Fast path: cpufreq sysfs answers the frequency question without parsing
-	// /proc/cpuinfo again.
-	if khz, ok := maxScalingCurFreq(c.sysRoot); ok {
+	if topologyChanged || c.policyAt.IsZero() || now.Sub(c.policyAt) >= policyInterval {
+		c.stat.governor, c.stat.epp = readFreqPolicy(c.sysRoot)
+		c.freqPaths = discoverScalingCurPaths(c.sysRoot)
+		c.policyAt = now
+	}
+
+	// Fast path: cached cpufreq policy paths answer frequency without globbing
+	// sysfs or parsing /proc/cpuinfo again.
+	if khz, ok := maxScalingCurFreqPaths(c.freqPaths); ok {
 		s.FreqMHz, s.FreqSource = models.Some(float64(khz)/1000), "cpufreq"
 	} else {
-		if ciBytes == nil {
-			var err error
-			ciBytes, err = os.ReadFile(filepath.Join(c.procRoot, "cpuinfo"))
-			if err != nil {
-				ciBytes = nil
+		if ciInfo == nil {
+			if ciBytes, err := os.ReadFile(filepath.Join(c.procRoot, "cpuinfo")); err == nil {
+				info := parseCPUInfo(ciBytes)
+				ciInfo = &info
+			} else {
 				c.warn("cpu: cpuinfo: %v", err)
 			}
 		}
-		if ciBytes != nil {
-			f := readFreq(c.sysRoot, parseCPUInfo(ciBytes))
-			s.FreqMHz, s.FreqSource = f.mhz, f.source
+		if ciInfo != nil {
+			s.FreqMHz, s.FreqSource = freqFromCPUInfo(*ciInfo)
 		}
 	}
 	s.Name = c.stat.name
@@ -181,7 +203,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (models.CPUSnaps
 	s.BaseFreqMHz, s.Governor, s.ScalingDriver, s.EPP = c.stat.base, c.stat.governor, c.stat.driver, c.stat.epp
 	s.Virtualization, s.IsVM = c.stat.virt, c.stat.isVM
 	s.L1Bytes, s.L2Bytes, s.L3Bytes, s.L4Bytes = c.stat.l1, c.stat.l2, c.stat.l3, c.stat.l4
-	s.TempC, s.PerThreadTempC = readTemps(c.sysRoot, s.LogicalCPUs)
+	s.TempC, s.PerThreadTempC = c.temps.read(c.sysRoot, s.LogicalCPUs)
 	s.PowerW = c.rapl.power(c.sysRoot, now)
 	if !s.PowerW.OK && !c.raplWarned {
 		c.raplWarned = true
@@ -229,9 +251,12 @@ func virtualization(ci cpuInfo, procRoot string) (models.Opt[string], bool) {
 	return models.Some(name), ci.flags["hypervisor"]
 }
 
-// hasPowercap probes the RAPL tree once: it decides whether a null power_w is
-// a permission problem worth warning about or simply absent hardware.
+// hasPowercap reports whether any package RAPL domain exists, reusing the
+// discovery done by raplState.power when available.
 func (c *Collector) hasPowercap() bool {
+	if c.rapl.discovered {
+		return c.rapl.hasPackage
+	}
 	if c.powercapOK == nil {
 		v := hasPackagePowercap(c.sysRoot)
 		c.powercapOK = &v
@@ -278,10 +303,15 @@ func (c *Collector) countProcs(ctx context.Context) (procs, threads int, ok bool
 // uptime reads /proc/uptime (same value as CLOCK_BOOTTIME) so the collector
 // stays testable against a fixture root.
 func (c *Collector) uptime() uint64 {
-	if b, err := os.ReadFile(filepath.Join(c.procRoot, "uptime")); err == nil {
-		f := strings.Fields(string(b))
-		if len(f) > 0 {
-			if v, err := strconv.ParseFloat(f[0], 64); err == nil && v >= 0 {
+	var stack [128]byte
+	if b, err := fsutil.ReadInto(filepath.Join(c.procRoot, "uptime"), stack[:]); err == nil {
+		tok, _ := nextToken(b)
+		if len(tok) > 0 {
+			whole, _, _ := bytes.Cut(tok, []byte("."))
+			if v, ok := fsutil.ParseUintBytes(whole); ok {
+				return v
+			}
+			if v, err := strconv.ParseFloat(string(tok), 64); err == nil && v >= 0 {
 				return uint64(v)
 			}
 		}
@@ -291,13 +321,19 @@ func (c *Collector) uptime() uint64 {
 
 func readLoadAvg(path string) [3]models.Opt[float64] {
 	var out [3]models.Opt[float64]
-	b, err := os.ReadFile(path)
+	var stack [128]byte
+	b, err := fsutil.ReadInto(path, stack[:])
 	if err != nil {
 		return out
 	}
-	f := strings.Fields(string(b))
-	for i := 0; i < 3 && i < len(f); i++ {
-		if v, err := strconv.ParseFloat(f[i], 64); err == nil {
+	rest := b
+	for i := range 3 {
+		var tok []byte
+		tok, rest = nextToken(rest)
+		if len(tok) == 0 {
+			break
+		}
+		if v, err := strconv.ParseFloat(string(tok), 64); err == nil {
 			out[i] = models.Some(v)
 		}
 	}

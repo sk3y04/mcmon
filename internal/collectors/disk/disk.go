@@ -15,6 +15,9 @@ import (
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
+// mountsInterval bounds how often /proc/self/mountinfo is re-parsed.
+const mountsInterval = 5 * time.Second
+
 // Options configures the collector.
 type Options struct {
 	ProcRoot string
@@ -27,6 +30,9 @@ type Collector struct {
 	prev              map[string]blockStat
 	prevAt            time.Time
 	primed            bool
+	mounts            map[string][]string
+	mountsAt          time.Time
+	statBuf           [256]byte
 	warnings          []string
 	// static caches the identity of each device (vendor, model, kind,
 	// capacity). These never change for a live device, and re-reading them on
@@ -80,7 +86,10 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 	if c.primed {
 		elapsed = now.Sub(c.prevAt).Seconds()
 	}
-	mounts := readMounts(c.procRoot)
+	if c.mountsAt.IsZero() || now.Sub(c.mountsAt) >= mountsInterval {
+		c.mounts = readMounts(c.procRoot)
+		c.mountsAt = now
+	}
 
 	next := make(map[string]blockStat, len(ents))
 	out := make([]models.DiskSnapshot, 0, len(ents))
@@ -92,17 +101,13 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 		if isIgnored(id) {
 			continue
 		}
-		// /sys/block entries are symlinks on sysfs, so IsDir() is not enough.
-		if st, err := os.Stat(filepath.Join(root, id)); err != nil || !st.IsDir() {
-			continue
-		}
-		bs, ok := readBlockStat(filepath.Join(root, id, "stat"))
+		dev := filepath.Join(root, id)
+		bs, ok := c.readBlockStat(filepath.Join(dev, "stat"))
 		if !ok {
 			continue
 		}
 		next[id] = bs
 
-		dev := filepath.Join(root, id)
 		d := models.DiskSnapshot{ID: id}
 		st, known := c.static[id]
 		if !known {
@@ -110,7 +115,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) ([]models.DiskSn
 			c.static[id] = st
 		}
 		d.Model, d.Kind, d.CapacityBytes = st.model, st.kind, st.capacity
-		if ms := mountsFor(id, mounts); len(ms) > 0 {
+		if ms := mountsFor(id, c.mounts); len(ms) > 0 {
 			sort.Strings(ms)
 			d.Mounts = ms
 		}
@@ -195,8 +200,8 @@ func kindOf(devDir, id string) string {
 	return "unknown"
 }
 
-func readBlockStat(path string) (blockStat, bool) {
-	b, err := os.ReadFile(path)
+func (c *Collector) readBlockStat(path string) (blockStat, bool) {
+	b, err := fsutil.ReadInto(path, c.statBuf[:])
 	if err != nil {
 		return blockStat{}, false
 	}

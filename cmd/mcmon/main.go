@@ -454,10 +454,17 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) erro
 	// sweep) but it does not need the process table at full rate.
 	gpuVisible := &atomic.Bool{}
 	gpuVisible.Store(true) // the TUI starts on Performance, which shows GPUs
+	gpuProcsNeeded := &atomic.Bool{}
+	gpuProcsNeeded.Store(true)
 	store.active = gpuVisible
+	store.procsNeeded = gpuProcsNeeded
 	procVisible := &atomic.Bool{}
+	procNeeded := &atomic.Bool{}
+	procNeeded.Store(true)
+	appsVisible := &atomic.Bool{}
 	table := &processTable{proc: src.proc, gpu: store, matcher: src.matcher,
-		apps: domains.has("apps"), active: procVisible}
+		apps: domains.has("apps"), active: procVisible,
+		needed: procNeeded, appsActive: appsVisible}
 
 	group := &feedGroup{}
 	start := group.start
@@ -504,7 +511,8 @@ func runTUI(ctx context.Context, src sources, domains domainSet, o options) erro
 
 	model := tui.New(tui.Options{Feeds: f, Actions: actions,
 		Hostname: readTrim(filepath.Join(o.procRoot, "sys", "kernel", "hostname")), Interval: o.interval,
-		ProcVisible: procVisible, GPUVisible: gpuVisible})
+		ProcVisible: procVisible, GPUVisible: gpuVisible,
+		ProcNeeded: procNeeded, AppsVisible: appsVisible, GPUProcsNeeded: gpuProcsNeeded})
 	_, runErr := tea.NewProgram(model, tea.WithContext(ctx)).Run()
 
 	// Stop the collectors and WAIT for them before tearing down the device
@@ -558,10 +566,11 @@ func (g *feedGroup) wait(timeout time.Duration) bool {
 
 // gpuStore publishes the newest GPU snapshot for the process table.
 type gpuStore struct {
-	feed      *gpu.Feed
-	ptr       atomic.Pointer[[]models.GPUSnapshot]
-	active    *atomic.Bool
-	baseEvery int // the user's --gpu-proc-every, never silently discarded
+	feed        *gpu.Feed
+	ptr         atomic.Pointer[[]models.GPUSnapshot]
+	active      *atomic.Bool
+	procsNeeded *atomic.Bool
+	baseEvery   int // the user's --gpu-proc-every, never silently discarded
 }
 
 // idleSweepEvery thins the fdinfo walk when no tab displays GPU utilisation or
@@ -579,6 +588,9 @@ func (g *gpuStore) Collect(ctx context.Context, now time.Time) ([]models.GPUSnap
 		}
 		g.feed.Registry().SetSweepEvery(every)
 	}
+	if g.procsNeeded != nil {
+		g.feed.Registry().SetProcsNeeded(g.procsNeeded.Load())
+	}
 	snaps, err := g.feed.Collect(ctx, now)
 	if err == nil {
 		g.ptr.Store(&snaps)
@@ -591,14 +603,17 @@ func (g *gpuStore) TakeWarnings() []string { return g.feed.TakeWarnings() }
 // processTable merges the process collector with the newest GPU snapshot and
 // the app matcher, producing models.ProcessTable for the TUI.
 type processTable struct {
-	proc    *process.Collector
-	gpu     *gpuStore
-	matcher *appmatch.Matcher
-	apps    bool
-	active  *atomic.Bool // nil: always sample
+	proc       *process.Collector
+	gpu        *gpuStore
+	matcher    *appmatch.Matcher
+	apps       bool
+	active     *atomic.Bool // nil: always sample
+	needed     *atomic.Bool // nil: always needed; false skips /proc scanning
+	appsActive *atomic.Bool // nil: run matcher whenever apps is enabled
 
 	lastAt    time.Time
 	lastTable models.ProcessTable
+	skipped   bool
 	// pub publishes the newest table for the services runner, which merges
 	// per-service subtree usage from it on its own goroutine.
 	pub atomic.Pointer[models.ProcessTable]
@@ -611,9 +626,14 @@ const idleRefresh = 5 * time.Second
 func (*processTable) Name() string { return "processes" }
 
 func (p *processTable) Collect(ctx context.Context, now time.Time) (models.ProcessTable, error) {
-	if p.active != nil && !p.active.Load() && now.Sub(p.lastAt) < idleRefresh {
+	if p.needed != nil && !p.needed.Load() && !p.lastAt.IsZero() {
+		p.skipped = true
 		return p.lastTable, nil
 	}
+	if !p.skipped && p.active != nil && !p.active.Load() && !p.lastAt.IsZero() && now.Sub(p.lastAt) < idleRefresh {
+		return p.lastTable, nil
+	}
+	p.skipped = false
 	p.lastAt = now
 	procs, err := p.proc.Collect(ctx, now)
 	var gpus []models.GPUSnapshot
@@ -623,7 +643,7 @@ func (p *processTable) Collect(ctx context.Context, now time.Time) (models.Proce
 		}
 	}
 	var m *appmatch.Matcher
-	if p.apps {
+	if p.apps && (p.appsActive == nil || p.appsActive.Load()) {
 		m = p.matcher
 	}
 	table, _ := aggregator.Build(procs, gpus, m, now)

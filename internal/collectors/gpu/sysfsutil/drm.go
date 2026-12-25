@@ -231,17 +231,27 @@ type PCIeLinkInfo struct {
 // skipped in favour of the first non-trivial link further up (spec 1.8), and
 // both maxima are discarded when they contradict the current values.
 func PCIeLink(sysRoot, pdev string) PCIeLinkInfo {
+	_, info := PCIeResolve(sysRoot, pdev)
+	return info
+}
+
+// PCIeResolve discovers the pcieport ancestor directories for pdev once and
+// returns the filtered port paths alongside the initial link parameters.
+// Callers cache the returned ports and pass them to PCIeCurrentLink on
+// subsequent 1 Hz ticks to avoid repeating symlink resolution and ancestor walks.
+func PCIeResolve(sysRoot, pdev string) ([]string, PCIeLinkInfo) {
 	start := filepath.Join(sysRoot, "bus", "pci", "devices", pdev)
 	dir := start
 	if r, err := filepath.EvalSymlinks(start); err == nil {
 		dir = r
 	}
 	type link struct {
+		dir                          string
 		gen, width, maxGen, maxWidth int
 	}
 	var ports []link
 	collect := func(d string) {
-		var l link
+		l := link{dir: d}
 		if g := GenFromSpeed(ReadString(filepath.Join(d, "current_link_speed"))); g.OK {
 			l.gen = g.V
 		}
@@ -277,8 +287,10 @@ func PCIeLink(sysRoot, pdev string) PCIeLinkInfo {
 	if len(nontrivial) > 0 {
 		ports = nontrivial
 	}
+	paths := make([]string, 0, len(ports))
 	var curGen, curWidth, maxGen, maxWidth []int
 	for _, p := range ports {
+		paths = append(paths, p.dir)
 		if p.gen > 0 {
 			curGen = append(curGen, p.gen)
 		}
@@ -311,7 +323,25 @@ func PCIeLink(sysRoot, pdev string) PCIeLinkInfo {
 		(out.MaxWidth.OK && out.CurWidth.OK && out.MaxWidth.V < out.CurWidth.V) {
 		out.MaxGen, out.MaxWidth = models.None[int](), models.None[int]()
 	}
-	return out
+	return paths, out
+}
+
+// PCIeCurrentLink reads only the dynamic current_link_speed and
+// current_link_width files on pre-resolved port directories from PCIeResolve.
+func PCIeCurrentLink(ports []string) (gen, width models.Opt[int]) {
+	for _, d := range ports {
+		if g := GenFromSpeed(ReadString(filepath.Join(d, "current_link_speed"))); g.OK {
+			if !gen.OK || g.V < gen.V {
+				gen = g
+			}
+		}
+		if w, ok := ReadInt(filepath.Join(d, "current_link_width")); ok && w > 0 {
+			if !width.OK || int(w) < width.V {
+				width = models.Some(int(w))
+			}
+		}
+	}
+	return gen, width
 }
 
 func minOf(v []int) (int, bool) {

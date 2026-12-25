@@ -14,11 +14,13 @@ const appSortCols = 7
 // when the user pressed enter on it. Cached per (data generation, view key).
 func (m *Model) appRows() []row {
 	key := rowsKey{filter: m.filter, sortCol: m.apps.sortCol, reverse: m.apps.reverse, expandedVer: m.expandedVer}
-	if m.appRowsCache.rows != nil && m.appRowsCache.gen == m.procGen && m.appRowsCache.key == key {
-		return m.appRowsCache.rows
+	if m.cache != nil && m.cache.appRowsCache.rows != nil && m.cache.appRowsCache.gen == m.procGen && m.cache.appRowsCache.key == key {
+		return m.cache.appRowsCache.rows
 	}
 	rows := m.buildAppRows()
-	m.appRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	if m.cache != nil {
+		m.cache.appRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	}
 	return rows
 }
 

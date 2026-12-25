@@ -60,6 +60,7 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 		m.showHelp = true
 	case "p":
 		m.paused = !m.paused
+		m.syncVisibility()
 		if m.paused {
 			m.setStatus("updates paused (press p to resume)")
 		} else {
@@ -131,7 +132,13 @@ func (m Model) handleKeyInput(key, text string) (tea.Model, tea.Cmd) {
 			st.reverse = !st.reverse
 		}
 	case "t":
-		if m.tab == tabProcesses {
+		if m.overviewOn() {
+			m.hideTopProcs = !m.hideTopProcs
+			m.dataGen++
+			m.syncVisibility()
+			m.clampOverviewFocus()
+			m.revealOverviewFocus()
+		} else if m.tab == tabProcesses {
 			m.procs.flat = !m.procs.flat
 		}
 	case "m":

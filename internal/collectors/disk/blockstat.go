@@ -1,9 +1,6 @@
 package disk
 
-import (
-	"strconv"
-	"strings"
-)
+import "github.com/sk3y04/mcmon/internal/fsutil"
 
 // blockStat mirrors the fields of /sys/block/<id>/stat that the spec pins
 // (1-based proc field numbers in comments).
@@ -21,34 +18,42 @@ type blockStat struct {
 	flushTicks   uint64 // 17
 }
 
-// parseBlockStat parses one /sys/block/<id>/stat file.
+// parseBlockStat parses one /sys/block/<id>/stat file without string allocations.
 func parseBlockStat(b []byte) (blockStat, bool) {
-	f := strings.Fields(string(b))
-	if len(f) < 10 {
+	var vals [17]uint64
+	count := 0
+	i := 0
+	for i < len(b) && count < len(vals) {
+		for i < len(b) && (b[i] == ' ' || b[i] == '\t' || b[i] == '\n' || b[i] == '\r') {
+			i++
+		}
+		start := i
+		for i < len(b) && b[i] != ' ' && b[i] != '\t' && b[i] != '\n' && b[i] != '\r' {
+			i++
+		}
+		if i == start {
+			break
+		}
+		if v, ok := fsutil.ParseUintBytes(b[start:i]); ok {
+			vals[count] = v
+		}
+		count++
+	}
+	if count < 10 {
 		return blockStat{}, false
 	}
-	get := func(i int) uint64 {
-		if i >= len(f) {
-			return 0
-		}
-		v, err := strconv.ParseUint(f[i], 10, 64)
-		if err != nil {
-			return 0
-		}
-		return v
-	}
 	return blockStat{
-		readIOS:      get(0),
-		readSectors:  get(2),
-		readTicks:    get(3),
-		writeIOS:     get(4),
-		writeSectors: get(6),
-		writeTicks:   get(7),
-		ioTicks:      get(9),
-		discardIOS:   get(11),
-		discardTicks: get(14),
-		flushIOS:     get(15),
-		flushTicks:   get(16),
+		readIOS:      vals[0],
+		readSectors:  vals[2],
+		readTicks:    vals[3],
+		writeIOS:     vals[4],
+		writeSectors: vals[6],
+		writeTicks:   vals[7],
+		ioTicks:      vals[9],
+		discardIOS:   vals[11],
+		discardTicks: vals[14],
+		flushIOS:     vals[15],
+		flushTicks:   vals[16],
 	}, true
 }
 

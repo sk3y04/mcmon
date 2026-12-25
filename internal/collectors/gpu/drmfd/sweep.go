@@ -4,10 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"maps"
 	"os"
-	"path/filepath"
 	"runtime"
 	"slices"
 	"sort"
@@ -16,6 +14,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // Item is one parsed DRM fdinfo record attributed to a PID. The sweep produces
@@ -55,6 +55,10 @@ func NewSweeper(o SweeperOptions) *Sweeper {
 	proc := o.ProcRoot
 	if proc == "" {
 		proc = "/proc"
+	}
+	proc = strings.TrimSuffix(proc, "/")
+	if proc == "" {
+		proc = "/"
 	}
 	w := o.Workers
 	if w <= 0 {
@@ -100,48 +104,71 @@ type sweepResult struct {
 
 // Sweep implements the walk of spec 1.6.1.
 func (s *Sweeper) Sweep(ctx context.Context, _ time.Time) ([]Item, error) {
-	pids, err := s.pids()
-	if err != nil {
-		return nil, err
-	}
 	s.sweeps++
 	full := s.sweeps == 1 || s.RescanIdle <= 1 || s.sweeps%s.RescanIdle == 0
 
-	// Split the PID list into contiguous shards, one per worker.
-	workers := max(min(s.Workers, len(pids)), 1)
-	results := make([]sweepResult, workers)
-	var wg sync.WaitGroup
-	for w := range workers {
-		lo := w * len(pids) / workers
-		hi := (w + 1) * len(pids) / workers
-		wg.Add(1)
-		go func(w int, shard []uint32) {
-			defer wg.Done()
-			results[w] = s.sweepShard(ctx, shard, full)
-		}(w, pids[lo:hi])
+	var pids []uint32
+	if full {
+		var err error
+		pids, err = s.pids()
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		// Between full rescans only PIDs known to hold DRM fds are scanned,
+		// skipping os.ReadDir(/proc) and the non-DRM PIDs completely.
+		pids = make([]uint32, 0, len(s.hadDRM))
+		for pid := range s.hadDRM {
+			pids = append(pids, pid)
+		}
+		slices.Sort(pids)
 	}
-	wg.Wait()
 
 	var out []Item
-	had := make(map[uint32]bool, len(pids))
-	denied := make(map[uint32]bool, len(pids))
+	had := make(map[uint32]bool, len(s.hadDRM))
+	var denied map[uint32]bool
 	reasons := map[string]int{}
 	nEACC := 0
-	for _, r := range results {
-		out = append(out, r.items...)
-		maps.Copy(had, r.had)
-		maps.Copy(denied, r.denied)
-		nEACC += r.nEACC
-		for _, w := range r.warns {
-			reasons[w]++
-		}
+	if !full {
+		denied = s.denied
+		nEACC = len(s.denied)
+	} else {
+		denied = make(map[uint32]bool, len(s.denied))
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].PID != out[j].PID {
-			return out[i].PID < out[j].PID
+
+	if len(pids) > 0 {
+		workers := max(min(s.Workers, len(pids)), 1)
+		results := make([]sweepResult, workers)
+		var wg sync.WaitGroup
+		for w := range workers {
+			lo := w * len(pids) / workers
+			hi := (w + 1) * len(pids) / workers
+			wg.Add(1)
+			go func(w int, shard []uint32) {
+				defer wg.Done()
+				results[w] = s.sweepShard(ctx, shard)
+			}(w, pids[lo:hi])
 		}
-		return out[i].Rec.ClientID < out[j].Rec.ClientID
-	})
+		wg.Wait()
+
+		for _, r := range results {
+			out = append(out, r.items...)
+			maps.Copy(had, r.had)
+			if full {
+				maps.Copy(denied, r.denied)
+				nEACC += r.nEACC
+			}
+			for _, w := range r.warns {
+				reasons[w]++
+			}
+		}
+		sort.Slice(out, func(i, j int) bool {
+			if out[i].PID != out[j].PID {
+				return out[i].PID < out[j].PID
+			}
+			return out[i].Rec.ClientID < out[j].Rec.ClientID
+		})
+	}
 
 	s.mu.Lock()
 	s.hadDRM, s.denied, s.eacces = had, denied, nEACC
@@ -177,29 +204,12 @@ func (s *Sweeper) pids() ([]uint32, error) {
 
 // sweepShard walks one slice of PIDs. Both maps are per-shard and merged by the
 // caller, so no locking is needed here.
-func (s *Sweeper) sweepShard(ctx context.Context, pids []uint32, full bool) sweepResult {
+func (s *Sweeper) sweepShard(ctx context.Context, pids []uint32) sweepResult {
 	res := sweepResult{had: map[uint32]bool{}, denied: map[uint32]bool{}}
-	buf := make([]byte, 8192) // first chunk; readFdinfo continues past it
+	buf := make([]byte, 8192)
 	for _, pid := range pids {
 		if ctx.Err() != nil {
 			return res
-		}
-		s.mu.Lock()
-		prevDenied, wasDenied := s.denied[pid]
-		hadBefore := s.hadDRM[pid]
-		s.mu.Unlock()
-		if wasDenied && !full {
-			// Verdict cached between full rescans; still counted for the
-			// banner so the UI keeps telling the truth. Full rescans retry
-			// the PID so a REUSED pid number (new owner, readable fds) is
-			// not skipped forever on the old owner's EACCES.
-			res.denied[pid] = prevDenied
-			res.nEACC++
-			continue
-		}
-		// Idle PIDs (no DRM fd last sweep) are rescanned only every Nth sweep.
-		if !full && !hadBefore {
-			continue
 		}
 		items, err := s.scanPID(pid, buf)
 		if err != nil {
@@ -221,25 +231,29 @@ func (s *Sweeper) sweepShard(ctx context.Context, pids []uint32, full bool) swee
 
 // scanPID returns the DRM fdinfo records of one process.
 func (s *Sweeper) scanPID(pid uint32, buf []byte) ([]Item, error) {
-	fdDir := filepath.Join(s.ProcRoot, strconv.FormatUint(uint64(pid), 10), "fd")
+	pidBase := s.ProcRoot + "/" + strconv.FormatUint(uint64(pid), 10)
+	fdDir := pidBase + "/fd"
 	ents, err := os.ReadDir(fdDir)
 	if err != nil {
 		return nil, err
 	}
 	var out []Item
+	infoPrefix := pidBase + "/fdinfo/"
 	for _, e := range ents {
-		target, err := os.Readlink(filepath.Join(fdDir, e.Name()))
+		name := e.Name()
+		linkPath := fdDir + "/" + name
+		target, err := os.Readlink(linkPath)
 		if err != nil || !strings.HasPrefix(target, "/dev/") {
 			continue // sockets, pipes, anon inodes: never stat them
 		}
-		st, err := s.stat(filepath.Join(fdDir, e.Name()))
+		st, err := s.stat(linkPath)
 		if err != nil {
 			continue
 		}
 		if !isDRMChar(st) {
 			continue
 		}
-		rec, ok := s.readFdinfo(pid, e.Name(), buf)
+		rec, ok := s.readFdinfo(infoPrefix+name, buf)
 		if !ok {
 			continue
 		}
@@ -259,27 +273,58 @@ func (s *Sweeper) stat(name string) (os.FileInfo, error) {
 // 8 KiB, and a short read used to drop everything past the buffer.
 const fdinfoLimit = 64 << 10
 
-func (s *Sweeper) readFdinfo(pid uint32, fd string, buf []byte) (Record, bool) {
-	f, err := os.Open(filepath.Join(s.ProcRoot, strconv.FormatUint(uint64(pid), 10), "fdinfo", fd))
+func (s *Sweeper) readFdinfo(path string, buf []byte) (Record, bool) {
+	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return Record{}, false
 	}
-	defer func() { _ = f.Close() }()
-	n, err := f.Read(buf)
-	if n <= 0 {
-		return Record{}, false
+	defer func() { _ = unix.Close(fd) }()
+
+	total := 0
+	for total < len(buf) {
+		n, rerr := unix.Read(fd, buf[total:])
+		if rerr == unix.EINTR {
+			continue
+		}
+		if rerr != nil {
+			if total == 0 {
+				return Record{}, false
+			}
+			s.noteWarning(fmt.Sprintf("fdinfo read: %v", pathErrReason(rerr)))
+			return Parse(buf[:total])
+		}
+		if n == 0 {
+			if total == 0 {
+				return Record{}, false
+			}
+			return Parse(buf[:total])
+		}
+		total += n
 	}
-	if errors.Is(err, io.EOF) || err == nil && n < len(buf) {
-		return Parse(buf[:n])
+
+	// The 8 KiB scratch buffer filled up: continue reading up to fdinfoLimit.
+	full := make([]byte, total, min(total*2, fdinfoLimit))
+	copy(full, buf[:total])
+	var chunk [8192]byte
+	for len(full) < fdinfoLimit {
+		rem := fdinfoLimit - len(full)
+		dst := chunk[:]
+		if rem < len(dst) {
+			dst = dst[:rem]
+		}
+		n, rerr := unix.Read(fd, dst)
+		if rerr == unix.EINTR {
+			continue
+		}
+		if rerr != nil {
+			s.noteWarning(fmt.Sprintf("fdinfo read: %v", pathErrReason(rerr)))
+			break
+		}
+		if n == 0 {
+			break
+		}
+		full = append(full, dst[:n]...)
 	}
-	// The buffer filled up: read the rest instead of truncating the record.
-	rest, rerr := io.ReadAll(io.LimitReader(f, fdinfoLimit))
-	if rerr != nil {
-		s.noteWarning(fmt.Sprintf("fdinfo read: %v", pathErrReason(rerr)))
-	}
-	full := make([]byte, 0, n+len(rest))
-	full = append(full, buf[:n]...)
-	full = append(full, rest...)
 	if len(full) >= fdinfoLimit {
 		s.noteWarning("fdinfo larger than 64 KiB, truncated")
 	}

@@ -23,6 +23,14 @@ type ovCard struct {
 	title string
 }
 
+// ovProcsSet holds the pre-ranked top-process tails shared between the
+// height-budget search and the single card render pass.
+type ovProcsSet struct {
+	cpu []ovProc
+	mem []ovProc
+	gpu map[string][]ovProc
+}
+
 // overviewOn reports whether the Overview replacement for the device list is
 // showing. It is only meaningful on the Performance tab.
 func (m Model) overviewOn() bool {
@@ -46,6 +54,7 @@ func (m Model) toggleOverview() Model {
 		m.clampOverviewFocus()
 		m.revealOverviewFocus()
 	}
+	m.syncVisibility()
 	return m
 }
 
@@ -147,42 +156,48 @@ func (m Model) overviewScrollInfo() string {
 // viewport.
 //
 // Cards are built from a fixed head plus optional tails, all driven by a
-// per-row content budget. The frame uses the largest budget whose result still
-// fits the viewport, so a tall screen spends its space on real metrics
-// (per-thread grid, memory breakdown, GPU detail, top processes) instead of
-// trailing blank rows; a short screen falls back to the minimum readable card
-// and scrolls. Content length is monotonic in the budget, so the search is a
-// binary search over at most log2(height) builds.
-//
-// The finished frame is cached per (data generation, size, focus): a wheel
-// event or a reveal only scrolls the cached lines instead of rebuilding every
-// card (each of which ranks the whole process table).
+// per-row content budget. The binary search computes exact card heights without
+// formatting strings or borders so the card grid is rendered once at the final
+// budget and stretch height.
 func (m *Model) overviewFrame() (lines []string, bounds [][2]int) {
 	height := m.overviewHeight()
-	if m.ovFrameLines != nil && m.ovFrameGen == m.dataGen &&
-		m.ovFrameW == m.width && m.ovFrameH == height && m.ovFrameFocus == m.ovFocus {
-		return m.ovFrameLines, m.ovFrameBounds
+	procKey := m.procGen
+	if m.hideTopProcs {
+		procKey = 0
 	}
+	if m.cache != nil && m.cache.ovFrameLines != nil &&
+		m.cache.ovFrameGen == m.dataGen &&
+		m.cache.ovFrameProc == procKey &&
+		m.cache.ovFrameW == m.width &&
+		m.cache.ovFrameH == height &&
+		m.cache.ovFrameFocus == m.ovFocus &&
+		m.cache.ovFrameNoProc == m.hideTopProcs {
+		return m.cache.ovFrameLines, m.cache.ovFrameBounds
+	}
+
+	cards := m.overviewCards()
+	rows := m.overviewRows(len(cards))
+	procs := m.prepareOverviewProcs()
+
 	const minBudget = 6
-	var rowH []int
-	lines, bounds, rowH = m.buildOverviewFrame(minBudget, nil)
-	if len(lines) <= height {
-		chosen := minBudget
+	totalH, rowH := m.overviewFrameHeights(cards, rows, minBudget, procs)
+	chosen := minBudget
+	var minRow []int
+	if totalH <= height {
 		lo, hi := minBudget, height
 		for lo < hi {
 			mid := (lo + hi + 1) / 2
-			taller, tallerBounds, tallerRows := m.buildOverviewFrame(mid, nil)
-			if len(taller) <= height {
-				lo, chosen, lines, bounds, rowH = mid, mid, taller, tallerBounds, tallerRows
+			th, rh := m.overviewFrameHeights(cards, rows, mid, procs)
+			if th <= height {
+				lo, chosen, totalH, rowH = mid, mid, th, rh
 				continue
 			}
 			hi = mid - 1
 		}
-		// Stretch: cards cannot always absorb every spare row (a device with two
-		// sensors has two sensors), so the rest is shared out evenly and the grid
-		// ends at the footer instead of leaving a blank tail under the last card.
-		if slack := height - len(lines); slack > 0 && len(rowH) > 0 {
-			minRow := make([]int, len(rowH))
+		// Stretch: distribute spare viewport rows evenly across card rows so
+		// the grid ends cleanly at the footer instead of leaving blank lines.
+		if slack := height - totalH; slack > 0 && len(rowH) > 0 {
+			minRow = make([]int, len(rowH))
 			per, rem := slack/len(rowH), slack%len(rowH)
 			for i := range minRow {
 				minRow[i] = rowH[i] + per
@@ -190,23 +205,78 @@ func (m *Model) overviewFrame() (lines []string, bounds [][2]int) {
 					minRow[i]++
 				}
 			}
-			if stretched, stretchedBounds, _ := m.buildOverviewFrame(chosen, minRow); len(stretched) == height {
-				lines, bounds = stretched, stretchedBounds
-			}
 		}
 	}
-	m.ovFrameGen, m.ovFrameW, m.ovFrameH, m.ovFrameFocus = m.dataGen, m.width, height, m.ovFocus
-	m.ovFrameLines, m.ovFrameBounds = lines, bounds
+
+	lines, bounds, _ = m.buildOverviewFrameWithProcs(cards, rows, chosen, minRow, procs)
+	if m.cache != nil {
+		m.cache.ovFrameGen = m.dataGen
+		m.cache.ovFrameProc = procKey
+		m.cache.ovFrameW = m.width
+		m.cache.ovFrameH = height
+		m.cache.ovFrameFocus = m.ovFocus
+		m.cache.ovFrameNoProc = m.hideTopProcs
+		m.cache.ovFrameLines = lines
+		m.cache.ovFrameBounds = bounds
+	}
 	return lines, bounds
 }
 
-// buildOverviewFrame lays the cards out with a per-row content budget and an
-// optional minimum content height per row (the stretch pass), returning the
-// frame, each card's line range and each row's content height.
-func (m Model) buildOverviewFrame(budget int, minRow []int) (out []string, bounds [][2]int, rowHeights []int) {
-	cards := m.overviewCards()
+func (m Model) prepareOverviewProcs() ovProcsSet {
+	if m.hideTopProcs {
+		return ovProcsSet{}
+	}
+	p := ovProcsSet{
+		cpu: m.cpuProcs(),
+		mem: m.memProcs(),
+	}
+	if len(m.gpus) > 0 {
+		p.gpu = make(map[string][]ovProc, len(m.gpus))
+		for _, g := range m.gpus {
+			p.gpu[g.Static.ID] = m.gpuProcs(g)
+		}
+	}
+	return p
+}
+
+// overviewFrameHeights computes total frame height and per-row content heights
+// for budget without rendering strings, sparklines, or card borders.
+func (m Model) overviewFrameHeights(cards []ovCard, rows [][]int, budget int, procs ovProcsSet) (total int, rowHeights []int) {
+	rowHeights = make([]int, len(rows))
+	for ri, row := range rows {
+		widths := m.overviewWidths(row)
+		cardH := 0
+		for i, ci := range row {
+			if n := m.overviewContentHeight(cards[ci], widths[i]-2, budget, procs); n > cardH {
+				cardH = n
+			}
+		}
+		rowHeights[ri] = cardH
+		total += cardH + 2
+	}
+	return total, rowHeights
+}
+
+func (m Model) overviewContentHeight(c ovCard, width, maxLines int, procs ovProcsSet) int {
+	var n int
+	switch c.kind {
+	case "cpu":
+		n = m.overviewCPUHeight(width, maxLines, len(procs.cpu))
+	case "mem":
+		n = m.overviewMemHeight(maxLines, len(procs.mem))
+	default:
+		n = m.overviewGPUHeight(c.id, maxLines, len(procs.gpu[c.id]))
+	}
+	if maxLines > 0 && n > maxLines {
+		return maxLines
+	}
+	return n
+}
+
+// buildOverviewFrameWithProcs lays the cards out with a per-row content budget
+// and an optional minimum content height per row (the stretch pass).
+func (m Model) buildOverviewFrameWithProcs(cards []ovCard, rows [][]int, budget int, minRow []int, procs ovProcsSet) (out []string, bounds [][2]int, rowHeights []int) {
 	bounds = make([][2]int, len(cards))
-	rows := m.overviewRows(len(cards))
 	rowHeights = make([]int, len(rows))
 
 	for ri, row := range rows {
@@ -214,7 +284,7 @@ func (m Model) buildOverviewFrame(budget int, minRow []int) (out []string, bound
 		contents := make([][]string, len(row))
 		cardH := 0
 		for i, ci := range row {
-			contents[i] = m.overviewContent(cards[ci], widths[i]-2, budget)
+			contents[i] = m.overviewContentWithProcs(cards[ci], widths[i]-2, budget, procs)
 			if n := len(contents[i]); n > cardH {
 				cardH = n
 			}
@@ -233,6 +303,10 @@ func (m Model) buildOverviewFrame(budget int, minRow []int) (out []string, bound
 		}
 		start := len(out)
 		for line := 0; line < cardH+2; line++ {
+			if len(frames) == 1 {
+				out = append(out, frames[0][line])
+				continue
+			}
 			parts := make([]string, 0, len(frames))
 			for i := range frames {
 				parts = append(parts, frames[i][line])
@@ -327,6 +401,7 @@ func (m Model) overviewSelectDetail() (tea.Model, tea.Cmd) {
 		m.ensureDevVisible()
 	}
 	m.overview = false
+	m.syncVisibility()
 	return m, nil
 }
 
@@ -336,16 +411,15 @@ const ovLabelW = 9
 
 // ovLine renders a grey label and an already-composed value.
 func (m Model) ovLine(label, value string) string {
-	if w := lipgloss.Width(label); w < ovLabelW {
-		label += strings.Repeat(" ", ovLabelW-w)
+	if w := displayWidth(label); w < ovLabelW {
+		label += spaces(ovLabelW - w)
 	}
 	return m.pal.label.Render(label) + " " + value
 }
 
 // ovValueWidth is the cell budget left beside the label column and its space.
 func ovValueWidth(width int) int {
-	w := max(width-ovLabelW-1, 4)
-	return w
+	return max(width-ovLabelW-1, 4)
 }
 
 // socketCount renders the CPU package count with a singular form.
@@ -396,6 +470,9 @@ const ovProcCandidates = 12
 
 // cpuProcs is the top-process tail of the CPU card, ranked by CPU share.
 func (m Model) cpuProcs() []ovProc {
+	if m.hideTopProcs {
+		return nil
+	}
 	list := topUsageProcsN(m.table, true, ovProcCandidates)
 	out := make([]ovProc, 0, len(list))
 	for _, p := range list {
@@ -406,6 +483,9 @@ func (m Model) cpuProcs() []ovProc {
 
 // memProcs is the top-process tail of the memory card, ranked by resident size.
 func (m Model) memProcs() []ovProc {
+	if m.hideTopProcs {
+		return nil
+	}
 	list := topUsageProcsN(m.table, false, ovProcCandidates)
 	out := make([]ovProc, 0, len(list))
 	for _, p := range list {
@@ -418,6 +498,9 @@ func (m Model) memProcs() []ovProc {
 // that merely hold a DRM fd at 0 % are left out: the compact row only carries
 // the percentage, so a wall of zeros would push real work off the card.
 func (m Model) gpuProcs(g models.GPUSnapshot) []ovProc {
+	if m.hideTopProcs {
+		return nil
+	}
 	list := gpuProcList(g)
 	out := make([]ovProc, 0, len(list))
 	for _, p := range list {
@@ -429,6 +512,13 @@ func (m Model) gpuProcs(g models.GPUSnapshot) []ovProc {
 	return out
 }
 
+func ovProcSectionLen(n, room int) int {
+	if n == 0 || room < 2 {
+		return 0
+	}
+	return 1 + min(room-1, n, 12)
+}
+
 // ovProcSection renders the compact top-process table (heading plus as many
 // rows as fit). It is omitted whole when there is no room for a heading and a
 // row.
@@ -438,7 +528,8 @@ func (m Model) ovProcSection(procs []ovProc, width, room int) []string {
 	}
 	rows := min(room-1, len(procs), 12)
 	nameW := max(width-20, 4)
-	out := []string{m.pal.heading.Render("top processes")}
+	out := make([]string, 0, rows+1)
+	out = append(out, m.pal.heading.Render("top processes"))
 	for _, p := range procs[:rows] {
 		out = append(out, fmt.Sprintf("%7d  %s  %s",
 			p.pid, PadLeft(p.value, 9), Truncate(p.name, nameW)))
@@ -451,9 +542,9 @@ func (m Model) overviewContent(c ovCard, width, maxLines int) []string {
 	var lines []string
 	switch c.kind {
 	case "cpu":
-		lines = m.overviewCPU(width, maxLines)
+		lines = m.overviewCPUWithProcs(width, maxLines, m.cpuProcs())
 	case "mem":
-		lines = m.overviewMem(width, maxLines)
+		lines = m.overviewMemWithProcs(width, maxLines, m.memProcs())
 	default:
 		lines = m.overviewGPU(c.id, width, maxLines)
 	}
@@ -463,11 +554,38 @@ func (m Model) overviewContent(c ovCard, width, maxLines int) []string {
 	return lines
 }
 
+func (m Model) overviewContentWithProcs(c ovCard, width, maxLines int, procs ovProcsSet) []string {
+	var lines []string
+	switch c.kind {
+	case "cpu":
+		lines = m.overviewCPUWithProcs(width, maxLines, procs.cpu)
+	case "mem":
+		lines = m.overviewMemWithProcs(width, maxLines, procs.mem)
+	default:
+		lines = m.overviewGPUWithProcs(c.id, width, maxLines, procs.gpu[c.id])
+	}
+	if maxLines > 0 && len(lines) > maxLines {
+		lines = lines[:maxLines]
+	}
+	return lines
+}
+
+func (m Model) overviewCPUHeight(width, maxLines, procCount int) int {
+	c := m.cpu
+	used := 4
+	used += ovCoreGridLen(c, width, ovRoom(maxLines, used))
+	if rem := ovRoom(maxLines, used); rem > 0 {
+		used += min(cpuExtrasCount(c), rem)
+	}
+	used += ovProcSectionLen(procCount, ovRoom(maxLines, used))
+	return used
+}
+
 // overviewCPU renders the CPU card: utilisation with a live meter and
 // sparkline, the frequency/load/temperature summary, then — as the row budget
 // grows — the per-thread meter grid, the cache/tuning facts and a compact
 // top-process list.
-func (m Model) overviewCPU(width, maxLines int) []string {
+func (m Model) overviewCPUWithProcs(width, maxLines int, procs []ovProc) []string {
 	c := m.cpu
 	valueW := ovValueWidth(width)
 	pct := m.pal.pctStyle(c.UtilizationPct).Render(PadLeft(FormatPct(c.UtilizationPct)+" %", 7))
@@ -492,7 +610,7 @@ func (m Model) overviewCPU(width, maxLines int) []string {
 	}
 	if c.TempC.OK {
 		temp := withUnit(c.TempC, "°C")
-		rest := valueW - lipgloss.Width(temp) - 3
+		rest := valueW - displayWidth(temp) - 3
 		line := m.pal.tempStyle(c.TempC.V).Render(temp)
 		if rest >= 8 {
 			line += m.pal.dim.Render(" · ") + truncateWidth(cores, rest)
@@ -502,16 +620,16 @@ func (m Model) overviewCPU(width, maxLines int) []string {
 		lines = append(lines, m.ovLine("cores", truncateWidth(cores, valueW)))
 	}
 
-	extras := m.cpuExtras(c, width)
-	procs := m.cpuProcs()
 	// The per-thread grid gets the room first: every core is the primary
 	// content of a CPU card, so the facts and process tails take what is left.
 	lines = append(lines, m.ovCoreGrid(c, width, ovRoom(maxLines, len(lines)))...)
-	for _, e := range extras {
-		if ovRoom(maxLines, len(lines)) <= 0 {
-			break
+	if ovRoom(maxLines, len(lines)) > 0 {
+		for _, e := range m.cpuExtras(c, width) {
+			if ovRoom(maxLines, len(lines)) <= 0 {
+				break
+			}
+			lines = append(lines, e)
 		}
-		lines = append(lines, e)
 	}
 	lines = append(lines, m.ovProcSection(procs, width, ovRoom(maxLines, len(lines)))...)
 	return lines
@@ -524,6 +642,17 @@ func ovRoom(maxLines, used int) int {
 		return 1 << 20
 	}
 	return maxLines - used
+}
+
+func cpuExtrasCount(c models.CPUSnapshot) int {
+	n := 2 // kernel + caches
+	if c.Governor.OK || c.ScalingDriver.OK || c.EPP.OK {
+		n++
+	}
+	if c.BaseFreqMHz.OK || c.Virtualization.OK || c.UptimeSeconds > 0 {
+		n++
+	}
+	return n
 }
 
 // cpuExtras is the CPU card's facts tail, most useful first.
@@ -565,12 +694,15 @@ func (m Model) cpuExtras(c models.CPUSnapshot, width int) []string {
 	return out
 }
 
-// ovCoreGrid renders every logical CPU as name, meter, utilisation and — when
-// the platform reports it — temperature, btop-style, in two columns (one on
-// narrow cards). room is the number of content lines available including the
-// heading; only when the card is too short for all cores are the rest elided,
-// and the heading then says how many are shown.
-func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
+type coreGridLayout struct {
+	cols      int
+	cellW     int
+	barW      int
+	separator int
+	rows      int
+}
+
+func ovCoreGridLayout(c models.CPUSnapshot, width, room int) coreGridLayout {
 	const (
 		nameW = 6
 		pctW  = 6
@@ -578,11 +710,11 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 		gap   = 1
 	)
 	if len(c.PerThreadPct) == 0 || room < 2 {
-		return nil
+		return coreGridLayout{}
 	}
-	temps, tempNote := m.coreTemps(c)
+	hasTemps := (len(c.PerThreadTempC) == len(c.PerThreadPct) && len(c.PerThreadTempC) > 0) || c.TempC.OK
 	fixed := nameW + gap + pctW
-	if temps != nil {
+	if hasTemps {
 		fixed += gap + tempW
 	}
 	// Columns: one on narrow cards, three on wide ones so a 32-thread machine
@@ -602,7 +734,7 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 		barW = cellW - fixed
 	}
 	if barW < 5 {
-		return nil
+		return coreGridLayout{}
 	}
 	total := (len(c.PerThreadPct) + cols - 1) / cols
 	separator := 1
@@ -611,18 +743,46 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 	}
 	rows := min(room-separator-1, total)
 	if rows < 1 {
+		return coreGridLayout{}
+	}
+	return coreGridLayout{cols: cols, cellW: cellW, barW: barW, separator: separator, rows: rows}
+}
+
+func ovCoreGridLen(c models.CPUSnapshot, width, room int) int {
+	lay := ovCoreGridLayout(c, width, room)
+	if lay.rows < 1 {
+		return 0
+	}
+	return lay.separator + 1 + lay.rows
+}
+
+// ovCoreGrid renders every logical CPU as name, meter, utilisation and — when
+// the platform reports it — temperature, btop-style, in two columns (one on
+// narrow cards). room is the number of content lines available including the
+// heading; only when the card is too short for all cores are the rest elided,
+// and the heading then says how many are shown.
+func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
+	const (
+		nameW = 6
+		pctW  = 6
+		tempW = 6
+	)
+	lay := ovCoreGridLayout(c, width, room)
+	if lay.rows < 1 {
 		return nil
 	}
+	temps, tempNote := m.coreTemps(c)
 	heading := "per-core" + tempNote
-	if shown := rows * cols; shown < len(c.PerThreadPct) {
+	if shown := lay.rows * lay.cols; shown < len(c.PerThreadPct) {
 		heading = fmt.Sprintf("per-core%s (first %d of %d)", tempNote, shown, len(c.PerThreadPct))
 	}
+	blankCell := spaces(lay.cellW)
 	cell := func(i int) string {
 		if i >= len(c.PerThreadPct) {
-			return strings.Repeat(" ", cellW)
+			return blankCell
 		}
 		value := m.pal.pctStyle(c.PerThreadPct[i]).Render(PadLeft(FormatPct(c.PerThreadPct[i])+"%", pctW))
-		s := PadRight(fmt.Sprintf("cpu%d", i), nameW) + m.meter(c.PerThreadPct[i], barW) + " " + value
+		s := PadRight(fmt.Sprintf("cpu%d", i), nameW) + m.meter(c.PerThreadPct[i], lay.barW) + " " + value
 		if temps != nil {
 			temp := ""
 			if i < len(temps) && temps[i].OK {
@@ -630,20 +790,20 @@ func (m Model) ovCoreGrid(c models.CPUSnapshot, width, room int) []string {
 			}
 			s += " " + PadLeft(temp, tempW)
 		}
-		if w := lipgloss.Width(s); w < cellW {
-			s += strings.Repeat(" ", cellW-w)
+		if w := displayWidth(s); w < lay.cellW {
+			s += spaces(lay.cellW - w)
 		}
 		return s
 	}
-	out := make([]string, 0, room)
-	if separator > 0 {
+	out := make([]string, 0, lay.separator+1+lay.rows)
+	if lay.separator > 0 {
 		out = append(out, "")
 	}
 	out = append(out, m.pal.heading.Render(heading))
-	for row := range rows {
-		var parts []string
-		for col := 0; col < cols; col++ {
-			parts = append(parts, cell(row*cols+col))
+	parts := make([]string, lay.cols)
+	for row := range lay.rows {
+		for col := range lay.cols {
+			parts[col] = cell(row*lay.cols + col)
 		}
 		out = append(out, strings.Join(parts, " "))
 	}
@@ -669,10 +829,33 @@ func (m Model) coreTemps(c models.CPUSnapshot) (temps []models.Opt[float64], not
 	return nil, ""
 }
 
+func (m Model) overviewMemHeight(maxLines, procCount int) int {
+	s := m.mem
+	base := 4
+	if s.SwapTotal > 0 {
+		base = 5
+	}
+	const memProcsMin = 6
+	room := ovRoom(maxLines, base)
+	want := min(procCount, memProcsMin)
+	procRoom := 0
+	if want > 0 {
+		procRoom = min(want+1, room)
+	}
+	extrasRoom := max(room-procRoom, 0)
+	used := base + min(memExtrasCount(s), extrasRoom)
+	used += ovProcSectionLen(procCount, ovRoom(maxLines, used))
+	return used
+}
+
 // overviewMem renders the memory card: used/total with a meter and history,
 // the cached/buffers/available breakdown and swap, then — as the row budget
 // grows — the rest of the meminfo breakdown and a memory top-process list.
 func (m Model) overviewMem(width, maxLines int) []string {
+	return m.overviewMemWithProcs(width, maxLines, m.memProcs())
+}
+
+func (m Model) overviewMemWithProcs(width, maxLines int, procs []ovProc) []string {
 	s := m.mem
 	valueW := ovValueWidth(width)
 	used := pctOf(s.Used, s.Total)
@@ -695,25 +878,40 @@ func (m Model) overviewMem(width, maxLines int) []string {
 	// memory consumers (heading included) and only spends what is left on the
 	// meminfo breakdown. Beyond that the tail grows back to its cap.
 	const memProcsMin = 6
-	procs := m.memProcs()
 	room := ovRoom(maxLines, len(lines))
 	want := min(len(procs), memProcsMin)
 	procRoom := 0
 	if want > 0 {
-		procRoom = want + 1 // heading
-	}
-	if procRoom > room {
-		procRoom = room
+		procRoom = min(want+1, room)
 	}
 	extrasRoom := max(room-procRoom, 0)
-	for i, e := range m.memExtras(s, width) {
-		if i >= extrasRoom {
-			break
+	if extrasRoom > 0 {
+		for i, e := range m.memExtras(s, width) {
+			if i >= extrasRoom {
+				break
+			}
+			lines = append(lines, e)
 		}
-		lines = append(lines, e)
 	}
 	lines = append(lines, m.ovProcSection(procs, width, ovRoom(maxLines, len(lines)))...)
 	return lines
+}
+
+func memExtrasCount(s models.MemorySnapshot) int {
+	n := 4 // free, modified, standby, dirty
+	if s.ZramOrig > 0 || s.ZramCompr > 0 {
+		n++
+	}
+	if s.Zswap > 0 || s.Zswapped > 0 {
+		n++
+	}
+	if s.ARCUsed.OK {
+		n++
+	}
+	if s.HugePagesTotal > 0 {
+		n++
+	}
+	return n
 }
 
 // memExtras is the memory card's breakdown tail: the remaining meminfo fields
@@ -744,12 +942,43 @@ func (m Model) memExtras(s models.MemorySnapshot, width int) []string {
 	return out
 }
 
+func (m Model) overviewGPUHeight(id string, maxLines, procCount int) int {
+	for _, g := range m.gpus {
+		if g.Static.ID != id {
+			continue
+		}
+		d := g.Dynamic
+		used := 2 // util + spark
+		if d.VRAMUsed.OK && d.VRAMTotal.OK {
+			used += 2
+		}
+		if hasGPUStats(d) {
+			used++
+		}
+		if rem := ovRoom(maxLines, used); rem > 0 {
+			used += min(m.gpuExtrasCount(g), rem)
+		}
+		used += ovProcSectionLen(procCount, ovRoom(maxLines, used))
+		return used
+	}
+	return 1
+}
+
 // overviewGPU renders one GPU card: utilisation with meter and sparkline, VRAM
 // used/total with its own meter, a compact inline stats row, then — as the row
 // budget grows — the VRAM history, clocks, encode/decode, PCIe details, GTT and
 // a GPU top-process list. Sensors the device does not expose are omitted rather
 // than printed as dashes.
 func (m Model) overviewGPU(id string, width, maxLines int) []string {
+	for _, g := range m.gpus {
+		if g.Static.ID == id {
+			return m.overviewGPUWithProcs(id, width, maxLines, m.gpuProcs(g))
+		}
+	}
+	return []string{m.pal.dim.Render("GPU " + id + " disappeared")}
+}
+
+func (m Model) overviewGPUWithProcs(id string, width, maxLines int, procs []ovProc) []string {
 	for _, g := range m.gpus {
 		if g.Static.ID != id {
 			continue
@@ -777,16 +1006,36 @@ func (m Model) overviewGPU(id string, width, maxLines int) []string {
 		if stats := m.gpuStats(d); stats != "" {
 			lines = append(lines, m.ovLine("sensors", truncateWidth(stats, valueW)))
 		}
-		for _, e := range m.gpuExtras(g, width) {
-			if ovRoom(maxLines, len(lines)) <= 0 {
-				break
+		if ovRoom(maxLines, len(lines)) > 0 {
+			for _, e := range m.gpuExtras(g, width) {
+				if ovRoom(maxLines, len(lines)) <= 0 {
+					break
+				}
+				lines = append(lines, e)
 			}
-			lines = append(lines, e)
 		}
-		lines = append(lines, m.ovProcSection(m.gpuProcs(g), width, ovRoom(maxLines, len(lines)))...)
+		lines = append(lines, m.ovProcSection(procs, width, ovRoom(maxLines, len(lines)))...)
 		return lines
 	}
 	return []string{m.pal.dim.Render("GPU " + id + " disappeared")}
+}
+
+func (m Model) gpuExtrasCount(g models.GPUSnapshot) int {
+	d := g.Dynamic
+	n := 0
+	if d.VRAMUsed.OK && d.VRAMTotal.OK && m.ringLen("gpu:"+g.Static.ID+":vram") > 0 {
+		n++
+	}
+	if d.MemClockMHz.OK || d.MaxMemClockMHz.OK {
+		n++
+	}
+	if d.EncoderPct.OK || d.DecoderPct.OK {
+		n++
+	}
+	if d.GTTUsed.OK && d.GTTTotal.OK {
+		n += 2
+	}
+	return n
 }
 
 // gpuExtras is the GPU card's detail tail: the VRAM history, memory clock,
@@ -816,6 +1065,10 @@ func (m Model) gpuExtras(g models.GPUSnapshot, width int) []string {
 		out = append(out, m.ovLine("gtt", truncateWidth(value, valueW)), m.meter(gtt, width))
 	}
 	return out
+}
+
+func hasGPUStats(d models.GPUDynamic) bool {
+	return d.TempC.OK || d.PowerW.OK || d.ClockMHz.OK || d.FanPct.OK || d.FanRPM.OK
 }
 
 // gpuStats is the compact inline sensor row: temperature, power, clock and fan
@@ -863,7 +1116,7 @@ func (m Model) drawCard(title string, content []string, width int, focused bool)
 	}
 	label += title
 	label = " " + truncateWidth(label, innerW-4) + " "
-	fill := innerW - 1 - lipgloss.Width(label)
+	fill := innerW - 1 - displayWidth(label)
 	if fill < 0 {
 		label = PadRight(truncateWidth(label, innerW-2), innerW-2)
 		fill = 0
@@ -872,11 +1125,16 @@ func (m Model) drawCard(title string, content []string, width int, focused bool)
 		border.Render(strings.Repeat(b.Top, fill)+b.TopRight)
 	bottom := border.Render(b.BottomLeft + strings.Repeat(b.Bottom, innerW) + b.BottomRight)
 	left, right := border.Render(b.Left), border.Render(b.Right)
+	emptyRow := left + spaces(innerW) + right
 
 	out := make([]string, 0, len(content)+2)
 	out = append(out, top)
 	for _, line := range content {
-		out = append(out, left+PadRight(truncateWidth(line, innerW), innerW)+right)
+		if line == "" {
+			out = append(out, emptyRow)
+			continue
+		}
+		out = append(out, left+padANSI(line, innerW)+right)
 	}
 	return append(out, bottom)
 }

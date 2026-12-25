@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/sk3y04/mcmon/internal/fsutil"
-
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -31,15 +30,16 @@ type Options struct {
 }
 
 // procStatic caches the process fields that only change when a PID is reused
-// or calls execve: cmdline, exe, and thread count. They are re-read whenever
-// starttime or comm changes (execve preserves starttime on Linux).
+// or calls execve: cmdline, exe, thread count, and its prebuilt /proc/<pid>
+// base path. Re-read whenever starttime or comm changes (execve preserves
+// starttime on Linux).
 type procStatic struct {
 	startTicks uint64
 	comm       string
 	cmd        []string
 	exe        string
 	tasks      uint32
-	pidStr     string
+	base       string
 }
 
 // prevStat is the previous sample of one PID. It keeps the previous memory and
@@ -55,6 +55,7 @@ type prevStat struct {
 	// rate must divide by now-ioAt, never by now-at (which would overstate
 	// the rate by the rotation factor).
 	ioAt      time.Time
+	ioDenied  bool
 	mem, swap uint64
 	diskBps   float64
 }
@@ -122,7 +123,8 @@ func (*Collector) Name() string { return "process" }
 // before kill(2) and compares it with the value captured when the user chose
 // the process. ok is false when the PID exited or stat is unreadable.
 func StartTicks(procRoot string, pid uint32) (uint64, bool) {
-	b, err := os.ReadFile(procRoot + "/" + strconv.FormatUint(uint64(pid), 10) + "/stat")
+	var stack [512]byte
+	b, err := fsutil.ReadInto(procRoot+"/"+strconv.FormatUint(uint64(pid), 10)+"/stat", stack[:])
 	if err != nil {
 		return 0, false
 	}
@@ -178,7 +180,7 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 		maps.Copy(prev, next[w])
 	}
 	c.attachChildren(out)
-	c.rebuildStatic(out)
+	c.updateStatic(out)
 	c.prev, c.prevAt, c.primed = prev, now, true
 
 	if c.shortPIDs > 0 {
@@ -193,38 +195,52 @@ func (c *Collector) Collect(ctx context.Context, now time.Time) (map[uint32]*mod
 func (c *Collector) sampleShard(ctx context.Context, pids []uint32, now time.Time) (out map[uint32]*models.Process, next map[uint32]prevStat) {
 	out = make(map[uint32]*models.Process, len(pids))
 	next = make(map[uint32]prevStat, len(pids))
+	buf := make([]byte, 8192)
+	var short, eacces int
 	for _, pid := range pids {
 		if ctx.Err() != nil {
-			return out, next
+			break
 		}
-		p, st, ok := c.samplePID(pid, now)
+		p, st, deniedIO, ok := c.samplePID(pid, now, &buf)
 		if !ok {
-			c.noteVanished()
+			short++
 			continue
+		}
+		if deniedIO {
+			eacces++
 		}
 		out[pid] = p
 		next[pid] = st
 	}
+	if short > 0 || eacces > 0 {
+		c.mu.Lock()
+		c.shortPIDs += short
+		c.eaccesIO += eacces
+		c.mu.Unlock()
+	}
 	return out, next
 }
 
-// samplePID reads one process. ok is false when the PID exited mid-scan.
-func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevStat, bool) {
-	// Paths are built by concatenation: filepath.Join's Clean() shows up in the
-	// profile when it runs three times per PID per tick.
+// samplePID reads one process using a worker-local scratch buffer. ok is false
+// when the PID exited mid-scan.
+func (c *Collector) samplePID(pid uint32, now time.Time, buf *[]byte) (proc *models.Process, stat prevStat, deniedIO, ok bool) {
+	cached, hasCached := c.static[pid]
 	var base string
-	if cached, ok := c.static[pid]; ok {
-		base = c.procRoot + "/" + cached.pidStr
+	if hasCached {
+		base = cached.base
 	} else {
 		base = c.procRoot + "/" + strconv.FormatUint(uint64(pid), 10)
 	}
-	b, err := os.ReadFile(base + "/stat")
+	b, err := fsutil.ReadInto(base+"/stat", *buf)
 	if err != nil {
-		return nil, prevStat{}, false
+		return nil, prevStat{}, false, false
 	}
-	si, ok := parseStat(b)
-	if !ok {
-		return nil, prevStat{}, false
+	if cap(b) > cap(*buf) {
+		*buf = b[:cap(b)]
+	}
+	si, parsed := parseStat(b)
+	if !parsed {
+		return nil, prevStat{}, false, false
 	}
 	p := &models.Process{
 		PID:        pid,
@@ -233,10 +249,10 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 		State:      si.state,
 		StartTicks: si.starttime,
 	}
-	if cached, ok := c.static[pid]; ok && cached.startTicks == si.starttime && cached.comm == si.comm {
+	if hasCached && cached.startTicks == si.starttime && cached.comm == si.comm {
 		p.Cmd, p.Exe, p.TaskCount = cached.cmd, cached.exe, cached.tasks
 	} else {
-		p.Cmd = readCmdline(base)
+		p.Cmd = readCmdlineInto(base, buf)
 		p.Exe = readExe(base)
 		p.TaskCount = c.taskCount(base)
 	}
@@ -250,35 +266,44 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 
 	// status/io rotate: each PID is re-read every memRotate ticks.
 	if !seen || (pid+uint32(c.tick))%memRotate == 0 {
-		stt := readStatus(base, c.pageSize)
+		stt := readStatusInto(base, c.pageSize, buf)
 		share := c.share.share[pid]
 		if share < 1 {
 			share = 1
 		}
 		st.mem = stt.rssAnon + stt.rssShmem + uint64(float64(stt.rssFile)/share)
 		st.swap = stt.vmSwap
-		io := readIO(base)
-		if io.ok {
-			st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
-			st.ioAt = now
-			if seen && !prev.ioAt.IsZero() {
-				// Divide by the time since the last io READ: the byte delta
-				// spans memRotate ticks, not one.
-				if dt := now.Sub(prev.ioAt).Seconds(); dt > 0 {
-					st.diskBps = float64(fsutil.SatSub(io.readBytes, prev.readBytes)+fsutil.SatSub(io.writeBytes, prev.writeBytes)) / dt
-				}
-			}
+		if seen && prev.ioDenied {
+			// Permission on /proc/<pid>/io is owned by the same process until
+			// PID reuse (startTicks change), so skip retrying open(2) while
+			// preserving the warning count.
+			st.ioDenied = true
+			deniedIO = true
 		} else {
-			// io unreadable: carry the previous baseline AND its timestamp so
-			// the next successful read still divides by the true elapsed time.
-			st.readBytes, st.writeBytes, st.ioAt, st.diskBps = prev.readBytes, prev.writeBytes, prev.ioAt, prev.diskBps
-			if _, err := os.Stat(base + "/io"); err != nil && os.IsPermission(err) {
-				c.noteEACCESIO()
+			io, ioErr := readIOInto(base, buf)
+			if io.ok {
+				st.readBytes, st.writeBytes = io.readBytes, io.writeBytes
+				st.ioAt = now
+				if seen && !prev.ioAt.IsZero() {
+					// Divide by the time since the last io READ: the byte delta
+					// spans memRotate ticks, not one.
+					if dt := now.Sub(prev.ioAt).Seconds(); dt > 0 {
+						st.diskBps = float64(fsutil.SatSub(io.readBytes, prev.readBytes)+fsutil.SatSub(io.writeBytes, prev.writeBytes)) / dt
+					}
+				}
+			} else {
+				// io unreadable: carry the previous baseline AND its timestamp so
+				// the next successful read still divides by the true elapsed time.
+				st.readBytes, st.writeBytes, st.ioAt, st.diskBps = prev.readBytes, prev.writeBytes, prev.ioAt, prev.diskBps
+				if ioErr != nil && os.IsPermission(ioErr) {
+					st.ioDenied = true
+					deniedIO = true
+				}
 			}
 		}
 	} else {
 		st.mem, st.swap, st.diskBps = prev.mem, prev.swap, prev.diskBps
-		st.readBytes, st.writeBytes, st.ioAt = prev.readBytes, prev.writeBytes, prev.ioAt
+		st.readBytes, st.writeBytes, st.ioAt, st.ioDenied = prev.readBytes, prev.writeBytes, prev.ioAt, prev.ioDenied
 	}
 	p.Usage.MemoryBytes = st.mem
 	p.Usage.SwapBytes = st.swap
@@ -290,7 +315,7 @@ func (c *Collector) samplePID(pid uint32, now time.Time) (*models.Process, prevS
 			p.Valid = true
 		}
 	}
-	return p, st, true
+	return p, st, deniedIO, true
 }
 
 // cpuPct implements spec 1.10: jiffies → ms → percent of one core, capped at
@@ -318,20 +343,38 @@ func (c *Collector) cpuPct(si statInfo, prev prevStat, elapsed float64) float64 
 	return pct
 }
 
-// rebuildStatic keeps the static cache to the PIDs seen in this sample.
-func (c *Collector) rebuildStatic(procs map[uint32]*models.Process) {
-	next := make(map[uint32]procStatic, len(procs))
+// updateStatic updates c.static in place, preserving cached base paths for
+// live PIDs and pruning PIDs that exited.
+func (c *Collector) updateStatic(procs map[uint32]*models.Process) {
+	for pid := range c.static {
+		if _, alive := procs[pid]; !alive {
+			delete(c.static, pid)
+		}
+	}
 	for pid, p := range procs {
-		next[pid] = procStatic{
+		if cur, ok := c.static[pid]; ok {
+			if cur.startTicks == p.StartTicks && cur.comm == p.Name {
+				continue
+			}
+			c.static[pid] = procStatic{
+				startTicks: p.StartTicks,
+				comm:       p.Name,
+				cmd:        p.Cmd,
+				exe:        p.Exe,
+				tasks:      p.TaskCount,
+				base:       cur.base,
+			}
+			continue
+		}
+		c.static[pid] = procStatic{
 			startTicks: p.StartTicks,
 			comm:       p.Name,
 			cmd:        p.Cmd,
 			exe:        p.Exe,
 			tasks:      p.TaskCount,
-			pidStr:     strconv.FormatUint(uint64(pid), 10),
+			base:       c.procRoot + "/" + strconv.FormatUint(uint64(pid), 10),
 		}
 	}
-	c.static = next
 }
 
 func (c *Collector) attachChildren(procs map[uint32]*models.Process) {
@@ -403,10 +446,13 @@ func (c *Collector) countCPUs() int {
 	return n
 }
 
-func readCmdline(base string) []string {
-	b, err := os.ReadFile(base + "/cmdline")
+func readCmdlineInto(base string, buf *[]byte) []string {
+	b, err := fsutil.ReadInto(base+"/cmdline", *buf)
 	if err != nil || len(b) == 0 {
 		return nil
+	}
+	if cap(b) > cap(*buf) {
+		*buf = b[:cap(b)]
 	}
 	var out []string
 	start := 0
@@ -446,36 +492,32 @@ func (c *Collector) taskCount(base string) uint32 {
 	return n
 }
 
-// readStatus falls back to statm when status is unreadable (spec 1.10).
-func readStatus(base string, pageSize uint64) statusInfo {
-	b, err := os.ReadFile(base + "/status")
+// readStatusInto falls back to statm when status is unreadable (spec 1.10).
+func readStatusInto(base string, pageSize uint64, buf *[]byte) statusInfo {
+	b, err := fsutil.ReadInto(base+"/status", *buf)
 	if err == nil {
+		if cap(b) > cap(*buf) {
+			*buf = b[:cap(b)]
+		}
 		return parseStatus(b)
 	}
-	st, err := os.ReadFile(base + "/statm")
+	st, err := fsutil.ReadInto(base+"/statm", *buf)
 	if err != nil {
 		return statusInfo{}
+	}
+	if cap(st) > cap(*buf) {
+		*buf = st[:cap(st)]
 	}
 	return statusInfo{rssAnon: parseStatm(st, pageSize)}
 }
 
-func readIO(base string) ioInfo {
-	b, err := os.ReadFile(base + "/io")
+func readIOInto(base string, buf *[]byte) (ioInfo, error) {
+	b, err := fsutil.ReadInto(base+"/io", *buf)
 	if err != nil {
-		return ioInfo{}
+		return ioInfo{}, err
 	}
-	return parseIO(b)
-}
-
-// noteVanished and noteEACCESIO are called from worker goroutines.
-func (c *Collector) noteVanished() {
-	c.mu.Lock()
-	c.shortPIDs++
-	c.mu.Unlock()
-}
-
-func (c *Collector) noteEACCESIO() {
-	c.mu.Lock()
-	c.eaccesIO++
-	c.mu.Unlock()
+	if cap(b) > cap(*buf) {
+		*buf = b[:cap(b)]
+	}
+	return parseIO(b), nil
 }

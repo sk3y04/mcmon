@@ -29,11 +29,13 @@ func (m Model) procRoot() uint32 {
 // (data generation, view key).
 func (m *Model) procRows() []row {
 	key := rowsKey{m.filter, m.procs.sortCol, m.procs.reverse, m.procs.flat, m.procs.merged, m.expandedVer}
-	if m.procRowsCache.rows != nil && m.procRowsCache.gen == m.procGen && m.procRowsCache.key == key {
-		return m.procRowsCache.rows
+	if m.cache != nil && m.cache.procRowsCache.rows != nil && m.cache.procRowsCache.gen == m.procGen && m.cache.procRowsCache.key == key {
+		return m.cache.procRowsCache.rows
 	}
 	rows := m.buildProcRows()
-	m.procRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	if m.cache != nil {
+		m.cache.procRowsCache = rowsCacheEntry{m.procGen, key, rows}
+	}
 	return rows
 }
 

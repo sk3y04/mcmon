@@ -27,8 +27,9 @@ type perfDevice struct {
 // The list is cached per data generation: it is rebuilt on data messages and
 // the ZFS expand toggle, NOT on every cursor move, filter check or render.
 func (m *Model) devices() []perfDevice {
-	if m.devCache != nil && m.devGen == m.dataGen {
-		return m.devCache
+	if m.cache != nil && m.cache.devCache != nil &&
+		m.cache.devGen == m.dataGen && m.cache.devExpandZFS == m.expandZFS {
+		return m.cache.devCache
 	}
 	out := []perfDevice{
 		{key: "cpu", label: "CPU", kind: "cpu", value: FormatPct(m.cpu.UtilizationPct) + "%", raw: m.cpu.UtilizationPct},
@@ -66,7 +67,9 @@ func (m *Model) devices() []perfDevice {
 		out = append(out, perfDevice{key: "net:" + n.Name, label: n.Name, kind: "net",
 			value: FormatRate(n.RxBps + n.TxBps), raw: n.RxBps + n.TxBps, id: n.Name})
 	}
-	m.devCache, m.devGen = out, m.dataGen
+	if m.cache != nil {
+		m.cache.devCache, m.cache.devGen, m.cache.devExpandZFS = out, m.dataGen, m.expandZFS
+	}
 	return out
 }
 
@@ -464,10 +467,9 @@ func (m Model) renderPerformance() string {
 		// padding with blank rows or trimming their optional tail. The device list
 		// keeps a usable minimum and scrolls to the selection.
 		const minBot = 14
-		topH := len(m.cpuDetail(innerW, totalH))
-		if n := len(m.memDetail(innerW, totalH)); n > topH {
-			topH = n
-		}
+		cpuLines := m.cpuDetail(innerW, totalH)
+		memLines := m.memDetail(innerW, totalH)
+		topH := max(len(cpuLines), len(memLines))
 		topH += 2
 		if topH > totalH-minBot {
 			topH = totalH - minBot
@@ -482,7 +484,30 @@ func (m Model) renderPerformance() string {
 			topH = totalH / 2
 		}
 		botH := totalH - topH
-		top := m.pane(m.inspectorTitle(), m.renderDetail(innerW, topH-2), m.width, topH, false)
+		// Reuse cpuLines/memLines directly when they already fit topH-2 so
+		// stacked layout does not build the selected detail pane twice.
+		var detail []string
+		devs := m.devices()
+		if len(devs) > 0 {
+			idx := m.devSel
+			if idx < 0 || idx >= len(devs) {
+				idx = 0
+			}
+			switch devs[idx].kind {
+			case "cpu":
+				if len(cpuLines) <= topH-2 {
+					detail = cpuLines
+				}
+			case "mem":
+				if len(memLines) <= topH-2 {
+					detail = memLines
+				}
+			}
+		}
+		if detail == nil {
+			detail = m.renderDetail(innerW, topH-2)
+		}
+		top := m.pane(m.inspectorTitle(), detail, m.width, topH, false)
 		bottom := m.pane("Devices", m.renderDeviceList(innerW, botH-2), m.width, botH, true)
 		return clampLines(append(top, bottom...), m.width, totalH)
 	}
@@ -581,11 +606,14 @@ func (m Model) renderDeviceList(width, height int) []string {
 			// Nested SGR resets would cut a reversed selection in half, so the
 			// selected row keeps its semantic colours off and relies on the
 			// reverse-video highlight (and the "> " gutter under NO_COLOR).
-			value := m.deviceValue(d)
-			spark := m.pal.spark(m.ringValues(d.key), sparkW, sparkMax(d.kind), d.kind)
+			vals := m.ringValues(d.key)
+			var value, spark string
 			if isSel {
 				value = d.value
-				spark = Spark(m.ringValues(d.key), sparkW, sparkMax(d.kind))
+				spark = Spark(vals, sparkW, sparkMax(d.kind))
+			} else {
+				value = m.deviceValue(d)
+				spark = m.pal.spark(vals, sparkW, sparkMax(d.kind), d.kind)
 			}
 			line := cursor + PadRight(Truncate(d.label, labelW), labelW) + " " +
 				PadLeft(value, 11) + " " + spark + " "
@@ -614,6 +642,13 @@ func (m Model) ringValues(key string) []float64 {
 		return r.Values()
 	}
 	return nil
+}
+
+func (m Model) ringLen(key string) int {
+	if r := m.rings[key]; r != nil {
+		return r.n
+	}
+	return 0
 }
 
 // sparkMax scales the sparkline: percentages are fixed at 100, rates auto-scale.
