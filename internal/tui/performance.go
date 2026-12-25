@@ -39,7 +39,7 @@ func (m *Model) devices() []perfDevice {
 			value: FormatPct(pct) + "%", raw: pct})
 	}
 	for i, g := range m.gpus {
-		label := fmt.Sprintf("GPU %d  %s  %s  %s", i, g.Static.Name, g.Static.Driver, g.Static.ID)
+		label := fmt.Sprintf("GPU %d  %s  %s  %s", i, gpuDisplayName(g.Static), g.Static.Driver, g.Static.ID)
 		out = append(out, perfDevice{key: "gpu:" + g.Static.ID, label: label, kind: "gpu",
 			value: OptPct(g.Dynamic.UtilizationPct) + "%", raw: g.Dynamic.UtilizationPct.Or(0), id: g.Static.ID})
 	}
@@ -655,7 +655,7 @@ func (m Model) inspectorTitle() string {
 	}
 	for i, g := range m.gpus {
 		if g.Static.ID == d.id {
-			return fmt.Sprintf("GPU %d  %s  %s  %s", i, g.Static.Name, g.Static.Driver, g.Static.ID)
+			return fmt.Sprintf("GPU %d  %s  %s  %s", i, gpuDisplayName(g.Static), g.Static.Driver, g.Static.ID)
 		}
 	}
 	return d.label
@@ -1124,6 +1124,9 @@ func (m Model) gpuDetail(width, height int, id string) []string {
 		if d.PCIeRxKiBs.OK || d.PCIeTxKiBs.OK {
 			right = append(right, kvCell{label: "pcie i/o",
 				value: optRate(d.PCIeRxKiBs) + " / " + optRate(d.PCIeTxKiBs), style: m.pal.value})
+		}
+		if s.Name != "" && gpuDisplayName(s) != s.Name {
+			right = append(right, kvCell{label: "device", value: s.Name, style: m.pal.value})
 		}
 
 		lines := m.gridParts(left, right, width)

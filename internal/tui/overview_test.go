@@ -79,8 +79,8 @@ func TestOverviewRendersEveryDeviceOnce(t *testing.T) {
 		"CPU  AMD Ryzen 9 7950X",
 		"Memory",
 		"GPU 0: NVIDIA GeForce RTX 3090",
-		"GPU 1: Battlemage G21 [Arc Pro B60]",
-		"GPU 2: Battlemage G21 [Arc Pro B60]",
+		"GPU 1: Intel Arc Pro B60",
+		"GPU 2: Intel Arc Pro B60",
 	} {
 		if got := strings.Count(out, want); got != 1 {
 			t.Fatalf("%q appears %d times, want 1:\n%s", want, got, out)
@@ -144,7 +144,7 @@ func TestOverviewGridIsResponsive(t *testing.T) {
 	// Three GPUs: the last one cannot pair up, so it keeps a full-width row.
 	lastRow := -1
 	for i, l := range strings.Split(land.render(), "\n") {
-		if strings.Contains(l, "GPU 2: Battlemage") {
+		if strings.Contains(l, "GPU 2: Intel Arc Pro B60") {
 			lastRow = i
 			if strings.Count(l, "╭") != 1 {
 				t.Fatalf("odd GPU row shares its line with another card:\n%s", l)

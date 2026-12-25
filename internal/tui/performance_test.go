@@ -329,12 +329,12 @@ func TestZeroBasedGPUNavigationAndSelectionConsistency(t *testing.T) {
 		t.Fatalf("inspector title for GPU 0 = %q", got)
 	}
 	m = press(t, m, "l")
-	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 1  Battlemage G21 [Arc Pro B60]  xe  0000:43:00.0") {
+	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 1  Intel Arc Pro B60  xe  0000:43:00.0") {
 		t.Fatalf("inspector title for GPU 1 = %q", got)
 	}
 	// Toggling Overview lands focus on GPU 1's card; pressing enter returns to GPU 1.
 	m = press(t, m, "o")
-	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 1: Battlemage G21 [Arc Pro B60]" {
+	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 1: Intel Arc Pro B60" {
 		t.Fatalf("overview focused card = %q, want GPU 1", got)
 	}
 	// If GPUs reorder on update, selection and focus follow the physical GPU by PCI ID.
@@ -344,7 +344,7 @@ func TestZeroBasedGPUNavigationAndSelectionConsistency(t *testing.T) {
 	if got := m.overviewCards()[m.ovFocus].key; got != "gpu:0000:43:00.0" {
 		t.Fatalf("overview focus lost physical GPU after reorder: %q", got)
 	}
-	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 0: Battlemage G21 [Arc Pro B60]" {
+	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 0: Intel Arc Pro B60" {
 		t.Fatalf("overview title after reorder = %q, want GPU 0", got)
 	}
 	next, _ = m.handleKeyString("enter")
@@ -352,7 +352,60 @@ func TestZeroBasedGPUNavigationAndSelectionConsistency(t *testing.T) {
 	if got := m.selKey(); got != "gpu:0000:43:00.0" {
 		t.Fatalf("detail selection after enter = %q, want gpu:0000:43:00.0", got)
 	}
-	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 0  Battlemage G21 [Arc Pro B60]  xe  0000:43:00.0") {
+	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 0  Intel Arc Pro B60  xe  0000:43:00.0") {
 		t.Fatalf("detail inspector title after reorder = %q", got)
+	}
+	// Raw device name remains available in detailed inspection when normalized differs.
+	detail := strings.Join(m.gpuDetail(90, 24, "0000:43:00.0"), "\n")
+	if !strings.Contains(detail, "Battlemage G21 [Arc Pro B60]") {
+		t.Fatalf("raw device name missing from gpuDetail:\n%s", detail)
+	}
+}
+
+func TestNormalizedGPUHeadersAndNarrowTruncation(t *testing.T) {
+	m := newTestModel(t, 60, 24)
+	m.gpus = []models.GPUSnapshot{
+		{
+			Static: models.GPUStatic{
+				ID: "0000:01:00.0", Vendor: models.VendorAMD, Driver: "amdgpu",
+				VendorID: 0x1002, DeviceID: 0x743f,
+				Name: "Navi 24 [Radeon RX 6400/6500 XT/6500M]",
+			},
+			Dynamic: models.GPUDynamic{UtilizationPct: models.Some(15.0)},
+		},
+		{
+			Static: models.GPUStatic{
+				ID: "0000:00:02.0", Vendor: models.VendorIntel, Driver: "i915",
+				VendorID: 0x8086, DeviceID: 0x0412, Integrated: true,
+				Name: "Xeon E3-1200 v3/4th Gen Core Processor Integrated Graphics Controller",
+			},
+			Dynamic: models.GPUDynamic{UtilizationPct: models.Some(0.0)},
+		},
+	}
+	m.dataGen++
+
+	cards := m.overviewCards()
+	if cards[2].title != "GPU 0: AMD Radeon RX 6400/6500 XT/6500M" {
+		t.Fatalf("card 0 title = %q", cards[2].title)
+	}
+	if cards[3].title != "GPU 1: Intel HD Graphics 4600" {
+		t.Fatalf("card 1 title = %q", cards[3].title)
+	}
+
+	// Render in Overview at both minimum narrow (60x24) and narrow landscape (110x40)
+	// to verify titles truncate gracefully without breaking border widths.
+	for _, size := range [][2]int{{60, 24}, {110, 40}} {
+		m.width, m.height = size[0], size[1]
+		m.overview = true
+		out := m.render()
+		lines := strings.Split(out, "\n")
+		if len(lines) != size[1] {
+			t.Fatalf("%dx%d: %d lines, want %d", size[0], size[1], len(lines), size[1])
+		}
+		for i, l := range lines[1 : len(lines)-1] {
+			if got := lipgloss.Width(l); got != size[0] {
+				t.Fatalf("%dx%d line %d width = %d, want %d: %q", size[0], size[1], i+1, got, size[0], l)
+			}
+		}
 	}
 }

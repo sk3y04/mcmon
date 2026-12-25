@@ -62,8 +62,8 @@ func (m Model) overviewCards() []ovCard {
 	}
 	for i, g := range m.gpus {
 		title := fmt.Sprintf("GPU %d", i)
-		if g.Static.Name != "" {
-			title = fmt.Sprintf("GPU %d: %s", i, g.Static.Name)
+		if name := gpuDisplayName(g.Static); name != "" {
+			title = fmt.Sprintf("GPU %d: %s", i, name)
 		}
 		out = append(out, ovCard{kind: "gpu", key: "gpu:" + g.Static.ID, id: g.Static.ID, title: title})
 	}
