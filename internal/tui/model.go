@@ -485,10 +485,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.addWarnings("gpu", msg.Warnings, msg.At)
 		m.noteErr("gpu", msg.Err, msg.At)
 		if !m.paused {
+			prevDevKey := m.devSelKey()
+			prevOvKey := m.ovFocusKey()
 			m.gpus = msg.Snap
 			m.dataGen++
 			m.pushRings("gpu")
-			m.clampOverviewFocus()
+			m.restoreDevSelection(prevDevKey)
+			m.restoreOverviewFocus(prevOvKey)
 		}
 		return m, m.rearmGPU()
 	case ProcMsg:
@@ -599,6 +602,64 @@ func (m *Model) pushRing(key string, v float64) {
 		m.rings[key] = ring
 	}
 	ring.Push(v)
+}
+
+func (m *Model) devSelKey() string {
+	devs := m.devices()
+	if m.devSel >= 0 && m.devSel < len(devs) {
+		return devs[m.devSel].key
+	}
+	return ""
+}
+
+func (m *Model) restoreDevSelection(key string) {
+	devs := m.devices()
+	if len(devs) == 0 {
+		m.devSel = 0
+		return
+	}
+	if key != "" {
+		for i, d := range devs {
+			if d.key == key {
+				m.devSel = i
+				m.ensureDevVisible()
+				return
+			}
+		}
+	}
+	if m.devSel >= len(devs) {
+		m.devSel = len(devs) - 1
+	}
+	if m.devSel < 0 {
+		m.devSel = 0
+	}
+	m.ensureDevVisible()
+}
+
+func (m Model) ovFocusKey() string {
+	cards := m.overviewCards()
+	if m.ovFocus >= 0 && m.ovFocus < len(cards) {
+		return cards[m.ovFocus].key
+	}
+	return ""
+}
+
+func (m *Model) restoreOverviewFocus(key string) {
+	if key != "" {
+		for i, c := range m.overviewCards() {
+			if c.key == key {
+				m.ovFocus = i
+				if m.overview {
+					m.revealOverviewFocus()
+				}
+				return
+			}
+		}
+	}
+	m.clampOverviewFocus()
+	if m.overview {
+		m.revealOverviewFocus()
+	}
 }
 
 func (m *Model) clampSelection() {

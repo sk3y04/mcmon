@@ -134,7 +134,7 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 			DeviceID:   d.DeviceID,
 			CardPath:   models.Some(d.CardPath),
 			RenderNode: d.RenderNode,
-			Integrated: d.PDev == "0000:00:02.0",
+			Integrated: strings.HasSuffix(d.PDev, ":00:02.0"),
 		}
 		link := sysfsutil.PCIeLink(c.sysRoot, d.PDev)
 		st.MaxPCIeGen, st.MaxPCIeLanes = link.MaxGen, link.MaxWidth

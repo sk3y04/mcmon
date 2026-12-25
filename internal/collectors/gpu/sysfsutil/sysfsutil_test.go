@@ -230,3 +230,45 @@ func TestLookupNameFallsBack(t *testing.T) {
 		t.Errorf("intel fallback = %q", got)
 	}
 }
+
+func TestDRMRankingHelpers(t *testing.T) {
+	root := t.TempDir()
+	drmDir := filepath.Join(root, "class", "drm")
+	put(t, filepath.Join(drmDir, "card2", "device", "uevent"), "PCI_SLOT_NAME=0000:02:00.0\n")
+	put(t, filepath.Join(drmDir, "card2", "device", "boot_vga"), "0\n")
+	put(t, filepath.Join(drmDir, "card2-DP-1", "status"), "disconnected\n")
+
+	put(t, filepath.Join(drmDir, "card10", "device", "uevent"), "PCI_SLOT_NAME=0000:0a:00.0\n")
+	put(t, filepath.Join(drmDir, "card10", "device", "boot_vga"), "1\n")
+	put(t, filepath.Join(drmDir, "card10-DP-1", "status"), "connected\n")
+
+	put(t, filepath.Join(root, "bus", "pci", "devices", "0000:03:00.0", "boot_vga"), "1\n")
+
+	devs, err := EnumerateDRM(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 2 || devs[0].CardName != "card2" || devs[1].CardName != "card10" {
+		t.Fatalf("numeric card ordering failed: %+v", devs)
+	}
+
+	conn := ConnectedDRMCards(drmDir)
+	if conn["card2"] || !conn["card10"] {
+		t.Fatalf("connected = %v, want card2=false card10=true", conn)
+	}
+	if BootVGA(filepath.Join(drmDir, "card2"), root, "0000:02:00.0") {
+		t.Error("card2 must not be boot_vga")
+	}
+	if !BootVGA(filepath.Join(drmDir, "card10", "device"), root, "0000:0a:00.0") {
+		t.Error("card10/device must normalize and report boot_vga=true")
+	}
+	if !BootVGA("", root, "0000:03:00.0") {
+		t.Error("PCI fallback must report boot_vga=true")
+	}
+	if idx, ok := CardIndex(filepath.Join(drmDir, "card10", "device")); !ok || idx != 10 {
+		t.Fatalf("CardIndex = %d %v, want 10 true", idx, ok)
+	}
+	if _, ok := CardIndex("renderD128"); ok {
+		t.Fatal("render node must not parse as card index")
+	}
+}

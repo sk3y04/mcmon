@@ -319,3 +319,40 @@ func TestAccentPaletteModes(t *testing.T) {
 		t.Fatalf("theme red accent = %q, want ANSI SGR 31", got)
 	}
 }
+
+func TestZeroBasedGPUNavigationAndSelectionConsistency(t *testing.T) {
+	m := newTestModel(t, 120, 40)
+	// Walk from CPU (0) -> Memory (1) -> GPU 0 (2) -> GPU 1 (3) -> GPU 2 (4).
+	m = press(t, m, "j")
+	m = press(t, m, "j")
+	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 0  NVIDIA GeForce RTX 3090") {
+		t.Fatalf("inspector title for GPU 0 = %q", got)
+	}
+	m = press(t, m, "l")
+	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 1  Battlemage G21 [Arc Pro B60]  xe  0000:43:00.0") {
+		t.Fatalf("inspector title for GPU 1 = %q", got)
+	}
+	// Toggling Overview lands focus on GPU 1's card; pressing enter returns to GPU 1.
+	m = press(t, m, "o")
+	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 1: Battlemage G21 [Arc Pro B60]" {
+		t.Fatalf("overview focused card = %q, want GPU 1", got)
+	}
+	// If GPUs reorder on update, selection and focus follow the physical GPU by PCI ID.
+	reordered := []models.GPUSnapshot{m.gpus[1], m.gpus[0], m.gpus[2]}
+	next, _ := m.Update(GPUMsg{Snap: reordered})
+	m = next.(Model)
+	if got := m.overviewCards()[m.ovFocus].key; got != "gpu:0000:43:00.0" {
+		t.Fatalf("overview focus lost physical GPU after reorder: %q", got)
+	}
+	if got := m.overviewCards()[m.ovFocus].title; got != "GPU 0: Battlemage G21 [Arc Pro B60]" {
+		t.Fatalf("overview title after reorder = %q, want GPU 0", got)
+	}
+	next, _ = m.handleKeyString("enter")
+	m = next.(Model)
+	if got := m.selKey(); got != "gpu:0000:43:00.0" {
+		t.Fatalf("detail selection after enter = %q, want gpu:0000:43:00.0", got)
+	}
+	if got := m.inspectorTitle(); !strings.HasPrefix(got, "GPU 0  Battlemage G21 [Arc Pro B60]  xe  0000:43:00.0") {
+		t.Fatalf("detail inspector title after reorder = %q", got)
+	}
+}

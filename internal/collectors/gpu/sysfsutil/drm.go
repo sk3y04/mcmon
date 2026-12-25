@@ -4,10 +4,11 @@
 package sysfsutil
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -70,8 +71,86 @@ func EnumerateDRM(sysRoot string) ([]DRMDevice, error) {
 		}
 		out = append(out, d)
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].CardName < out[j].CardName })
+	slices.SortFunc(out, func(a, b DRMDevice) int {
+		ai, aok := CardIndex(a.CardName)
+		bi, bok := CardIndex(b.CardName)
+		if aok && bok {
+			if c := cmp.Compare(ai, bi); c != 0 {
+				return c
+			}
+		}
+		return cmp.Compare(a.CardName, b.CardName)
+	})
 	return out, nil
+}
+
+// NormalizeCardPath cleans cardPath and strips a trailing "/device" segment
+// when it points at a card's device child rather than the card directory.
+func NormalizeCardPath(cardPath string) string {
+	cardPath = filepath.Clean(cardPath)
+	if filepath.Base(cardPath) == "device" {
+		parent := filepath.Dir(cardPath)
+		if isCardName(filepath.Base(parent)) {
+			return parent
+		}
+	}
+	return cardPath
+}
+
+// CardIndex parses the numeric DRM card index from a card name or path
+// (for example, "/sys/class/drm/card1" -> 1).
+func CardIndex(cardPath string) (int, bool) {
+	if cardPath == "" {
+		return 0, false
+	}
+	base := filepath.Base(NormalizeCardPath(cardPath))
+	if !isCardName(base) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(base[4:])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
+}
+
+// ConnectedDRMCards returns the set of DRM card names under drmDir (e.g.
+// "card0") that have at least one connector whose status file reads "connected".
+func ConnectedDRMCards(drmDir string) map[string]bool {
+	ents, err := os.ReadDir(drmDir)
+	if err != nil {
+		return nil
+	}
+	connected := map[string]bool{}
+	for _, e := range ents {
+		name := e.Name()
+		card, _, ok := strings.Cut(name, "-")
+		if !ok || !isCardName(card) || connected[card] {
+			continue
+		}
+		if s := ReadString(filepath.Join(drmDir, name, "status")); s.OK && s.V == "connected" {
+			connected[card] = true
+		}
+	}
+	return connected
+}
+
+// BootVGA reports whether the GPU's sysfs boot_vga attribute equals 1. It
+// checks cardPath/device/boot_vga first and falls back to
+// <sysRoot>/bus/pci/devices/<pdev>/boot_vga for devices without a DRM card.
+func BootVGA(cardPath, sysRoot, pdev string) bool {
+	if cardPath != "" {
+		cardPath = NormalizeCardPath(cardPath)
+		if v, ok := ReadUint(filepath.Join(cardPath, "device", "boot_vga")); ok {
+			return v == 1
+		}
+	}
+	if sysRoot != "" && pdev != "" {
+		if v, ok := ReadUint(filepath.Join(sysRoot, "bus", "pci", "devices", strings.ToLower(pdev), "boot_vga")); ok {
+			return v == 1
+		}
+	}
+	return false
 }
 
 func isCardName(s string) bool {

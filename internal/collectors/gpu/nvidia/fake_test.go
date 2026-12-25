@@ -369,3 +369,30 @@ func TestNilAPIReportsAbsent(t *testing.T) {
 		t.Fatalf("procs = %v, err = %v", procs, err)
 	}
 }
+
+func TestDiscoverMatchesDRMCard(t *testing.T) {
+	sys := t.TempDir()
+	cardDir := filepath.Join(sys, "class", "drm", "card1")
+	if err := os.MkdirAll(filepath.Join(cardDir, "device", "drm", "renderD129"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cardDir, "device", "uevent"),
+		[]byte("PCI_SLOT_NAME=0000:03:00.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	c := newWith(newFake(okDevice()), Options{SysRoot: sys})
+	devs, err := c.Discover(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(devs) != 1 {
+		t.Fatalf("devices = %d", len(devs))
+	}
+	if devs[0].CardPath.Or("") != cardDir {
+		t.Errorf("CardPath = %+v, want %q", devs[0].CardPath, cardDir)
+	}
+	if devs[0].RenderNode.Or("") != "/dev/dri/renderD129" {
+		t.Errorf("RenderNode = %+v, want /dev/dri/renderD129", devs[0].RenderNode)
+	}
+}

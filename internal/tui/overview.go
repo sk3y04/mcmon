@@ -61,9 +61,9 @@ func (m Model) overviewCards() []ovCard {
 		out = append(out, ovCard{kind: "mem", key: "mem", title: "Memory"})
 	}
 	for i, g := range m.gpus {
-		title := fmt.Sprintf("GPU %d", i+1)
+		title := fmt.Sprintf("GPU %d", i)
 		if g.Static.Name != "" {
-			title = fmt.Sprintf("GPU %d: %s", i+1, g.Static.Name)
+			title = fmt.Sprintf("GPU %d: %s", i, g.Static.Name)
 		}
 		out = append(out, ovCard{kind: "gpu", key: "gpu:" + g.Static.ID, id: g.Static.ID, title: title})
 	}
@@ -87,7 +87,7 @@ func (m *Model) clampOverviewFocus() {
 }
 
 // overviewRows groups card indexes into display rows. Narrow/portrait
-// terminals get one card per row (CPU → Memory → GPU 1 → …); wide landscape
+// terminals get one card per row (CPU → Memory → GPU 0 → …); wide landscape
 // terminals pair them two per row, with an odd final card keeping a full-width
 // row so the grid never leaves a ragged half cell.
 func (m Model) overviewRows(n int) [][]int {

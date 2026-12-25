@@ -5,7 +5,6 @@ import (
 	"errors"
 	"maps"
 	"slices"
-	"sort"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,6 +43,7 @@ type Registry struct {
 	// needsRediscover is set by Sample when a vendor reports a device that
 	// Discover has never seen (hot-plug).
 	needsRediscover bool
+	sysRoot         string
 	Warnings        []string
 }
 
@@ -52,6 +52,12 @@ func NewRegistry(sw FdinfoSweeper, cs ...Collector) *Registry {
 	return &Registry{collectors: cs, sweeper: sw, tracker: drmfd.NewTracker(),
 		statics: map[string]models.GPUStatic{}, owner: map[string]Collector{},
 	}
+}
+
+// SetSysRoot configures the sysfs root used as a fallback when ranking GPUs
+// that do not expose a DRM card path (for example, NVIDIA without modesetting).
+func (r *Registry) SetSysRoot(sysRoot string) {
+	r.sysRoot = sysRoot
 }
 
 // SetSweepEvery sets the fdinfo sweep cadence (--gpu-proc-every). Values below 1
@@ -251,7 +257,7 @@ func (r *Registry) Sample(ctx context.Context, now time.Time) []models.GPUSnapsh
 		out = append(out, models.GPUSnapshot{Static: st, Dynamic: d, Procs: procs[id],
 			AttributionLimited: limited})
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].Static.ID < out[j].Static.ID })
+	SortSnapshots(out, r.sysRoot)
 	return out
 }
 

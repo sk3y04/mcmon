@@ -295,9 +295,9 @@ func TestMixedRigGPUDevices(t *testing.T) {
 	if len(gpuRows) != 3 {
 		t.Fatalf("gpu rows = %d", len(gpuRows))
 	}
-	if !strings.Contains(gpuRows[0].label, "RTX 3090") ||
-		!strings.Contains(gpuRows[1].label, "Arc Pro B60") ||
-		!strings.Contains(gpuRows[2].label, "Arc Pro B60") {
+	if !strings.HasPrefix(gpuRows[0].label, "GPU 0  ") || !strings.Contains(gpuRows[0].label, "RTX 3090") ||
+		!strings.HasPrefix(gpuRows[1].label, "GPU 1  ") || !strings.Contains(gpuRows[1].label, "Arc Pro B60") ||
+		!strings.HasPrefix(gpuRows[2].label, "GPU 2  ") || !strings.Contains(gpuRows[2].label, "Arc Pro B60") {
 		t.Fatalf("labels = %q %q %q", gpuRows[0].label, gpuRows[1].label, gpuRows[2].label)
 	}
 }

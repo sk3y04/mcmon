@@ -78,9 +78,9 @@ func TestOverviewRendersEveryDeviceOnce(t *testing.T) {
 	for _, want := range []string{
 		"CPU  AMD Ryzen 9 7950X",
 		"Memory",
-		"GPU 1: NVIDIA GeForce RTX 3090",
+		"GPU 0: NVIDIA GeForce RTX 3090",
+		"GPU 1: Battlemage G21 [Arc Pro B60]",
 		"GPU 2: Battlemage G21 [Arc Pro B60]",
-		"GPU 3: Battlemage G21 [Arc Pro B60]",
 	} {
 		if got := strings.Count(out, want); got != 1 {
 			t.Fatalf("%q appears %d times, want 1:\n%s", want, got, out)
@@ -144,7 +144,7 @@ func TestOverviewGridIsResponsive(t *testing.T) {
 	// Three GPUs: the last one cannot pair up, so it keeps a full-width row.
 	lastRow := -1
 	for i, l := range strings.Split(land.render(), "\n") {
-		if strings.Contains(l, "GPU 3: Battlemage") {
+		if strings.Contains(l, "GPU 2: Battlemage") {
 			lastRow = i
 			if strings.Count(l, "╭") != 1 {
 				t.Fatalf("odd GPU row shares its line with another card:\n%s", l)
@@ -155,7 +155,7 @@ func TestOverviewGridIsResponsive(t *testing.T) {
 		}
 	}
 	if lastRow < 0 {
-		t.Fatalf("GPU 3 card missing from the landscape grid:\n%s", land.render())
+		t.Fatalf("GPU 2 card missing from the landscape grid:\n%s", land.render())
 	}
 }
 
@@ -163,7 +163,7 @@ func TestOverviewGridIsResponsive(t *testing.T) {
 // the overview closes and the device cursor lands on that card's device.
 func TestOverviewEnterOpensDetail(t *testing.T) {
 	m := overviewOf(t, 120, 40)
-	// Rows are [CPU, Memory][GPU 1, GPU 2][GPU 3]: j moves down a row.
+	// Rows are [CPU, Memory][GPU 0, GPU 1][GPU 2]: j moves down a row.
 	m = press(t, m, "j")
 	if m.ovFocus != 2 {
 		t.Fatalf("j focused card %d, want the first GPU card", m.ovFocus)
@@ -177,7 +177,7 @@ func TestOverviewEnterOpensDetail(t *testing.T) {
 		t.Fatalf("selection after enter = %q, want the focused GPU", got)
 	}
 	out := m.render()
-	if !strings.Contains(out, "GPU 1  NVIDIA GeForce RTX 3090") {
+	if !strings.Contains(out, "GPU 0  NVIDIA GeForce RTX 3090") {
 		t.Fatalf("GPU detail inspector missing after enter:\n%s", out)
 	}
 
@@ -219,7 +219,7 @@ func TestOverviewScrollsToFocus(t *testing.T) {
 		t.Fatal("G did not scroll the viewport to the focused card")
 	}
 	out := m.render()
-	if !strings.Contains(out, "╭─ ▸ GPU 3:") {
+	if !strings.Contains(out, "╭─ ▸ GPU 2:") {
 		t.Fatalf("last card not visible with its focus marker:\n%s", out)
 	}
 
@@ -592,7 +592,7 @@ func TestOverviewFocusMarkerSurvivesNoColour(t *testing.T) {
 	if strings.Contains(out, "▸ CPU") {
 		t.Fatalf("focus marker stuck on the CPU card:\n%s", out)
 	}
-	if !strings.Contains(out, "▸ GPU 1:") {
+	if !strings.Contains(out, "▸ GPU 0:") {
 		t.Fatalf("focus marker did not follow the cursor:\n%s", out)
 	}
 }

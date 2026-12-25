@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/sk3y04/mcmon/internal/collectors/gpu"
+	"github.com/sk3y04/mcmon/internal/collectors/gpu/sysfsutil"
 	"github.com/sk3y04/mcmon/internal/models"
 )
 
@@ -99,6 +100,17 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 	c.uma = c.uma[:0]
 	c.lastSeen = c.lastSeen[:0]
 	c.lastProcMem = c.lastProcMem[:0]
+	drmByPDev := map[string]sysfsutil.DRMDevice{}
+	if drmDevs, err := sysfsutil.EnumerateDRM(c.sysRoot); err == nil {
+		for _, d := range drmDevs {
+			if d.PDev == "" || !d.Enable {
+				continue
+			}
+			if _, exists := drmByPDev[d.PDev]; !exists {
+				drmByPDev[d.PDev] = d
+			}
+		}
+	}
 	var out []models.GPUStatic
 	for i := range n {
 		if ctx.Err() != nil {
@@ -130,6 +142,10 @@ func (c *Collector) Discover(ctx context.Context) ([]models.GPUStatic, error) {
 			Name:     name,
 			VendorID: 0x10de,
 			DeviceID: uint16(info.DeviceID >> 16),
+		}
+		if drm, ok := drmByPDev[id]; ok {
+			st.CardPath = models.Some(drm.CardPath)
+			st.RenderNode = drm.RenderNode
 		}
 		if curGen, curWidth, maxGen, maxWidth, r := d.PCIe(); r == retOK {
 			_ = curGen

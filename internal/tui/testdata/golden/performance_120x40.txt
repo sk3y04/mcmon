@@ -4,9 +4,9 @@
 │> CPU                                  37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ │ │kernel        12.5 %                   │
 │  Memory                               37.5% ▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄▄ │ │frequency     4200.0 MHz (cpufreq)     │
 │ GPUS                                                                       │ │base          4500.0 MHz               │
-│  GPU 1  NVIDIA GeForce RTX 309…       22.0% ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃ │ │governor      powersave                │
-│  GPU 2  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │driver        amd-pstate-epp           │
-│  GPU 3  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │epp           balance_performance      │
+│  GPU 0  NVIDIA GeForce RTX 309…       22.0% ▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃▃ │ │governor      powersave                │
+│  GPU 1  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │driver        amd-pstate-epp           │
+│  GPU 2  Battlemage G21 [Arc Pr…        0.0% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │epp           balance_performance      │
 │ DISKS                                                                      │ │temp          61.5 °C                  │
 │  nvme0n1                              12.5% ▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂▂ │ │power         —                        │
 │  sda                                   0.5% ▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁▁ │ │sockets       1 (4 logical)            │

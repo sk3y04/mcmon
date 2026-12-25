@@ -189,6 +189,7 @@ func newSources(o options) sources {
 		intel.NewWithOptions(intel.Options{SysRoot: o.sysRoot}),
 		nvidia.NewWithOptions(nvidia.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),
 	)
+	reg.SetSysRoot(o.sysRoot)
 	reg.SetSweepEvery(o.gpuEvery)
 	return sources{
 		cpu:     cpu.New(cpu.Options{ProcRoot: o.procRoot, SysRoot: o.sysRoot}),

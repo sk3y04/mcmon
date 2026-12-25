@@ -39,8 +39,7 @@ func (m *Model) devices() []perfDevice {
 			value: FormatPct(pct) + "%", raw: pct})
 	}
 	for i, g := range m.gpus {
-		// Spec layout: GPU <n>  <name>  <driver>  <pci>.
-		label := fmt.Sprintf("GPU %d  %s  %s  %s", i+1, g.Static.Name, g.Static.Driver, g.Static.ID)
+		label := fmt.Sprintf("GPU %d  %s  %s  %s", i, g.Static.Name, g.Static.Driver, g.Static.ID)
 		out = append(out, perfDevice{key: "gpu:" + g.Static.ID, label: label, kind: "gpu",
 			value: OptPct(g.Dynamic.UtilizationPct) + "%", raw: g.Dynamic.UtilizationPct.Or(0), id: g.Static.ID})
 	}
@@ -656,7 +655,7 @@ func (m Model) inspectorTitle() string {
 	}
 	for i, g := range m.gpus {
 		if g.Static.ID == d.id {
-			return fmt.Sprintf("GPU %d  %s  %s  %s", i+1, g.Static.Name, g.Static.Driver, g.Static.ID)
+			return fmt.Sprintf("GPU %d  %s  %s  %s", i, g.Static.Name, g.Static.Driver, g.Static.ID)
 		}
 	}
 	return d.label
